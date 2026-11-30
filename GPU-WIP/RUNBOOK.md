@@ -8,18 +8,20 @@ For the current state and next steps, see [STATUS.md](STATUS.md).
 
 | item | where it comes from | in git? |
 |---|---|---|
-| Kernel tree with the G10P driver | branch `gpu/t8015-g10p` of a local OrchardLinux/linux worktree (driver: `drivers/gpu/drm/imagination/pvr_apple_t8015.c`, `pvr_apple_g10p_layout.c`) | not pushed yet |
+| Kernel tree with the G10P driver | branch `gpu/t8015-g10p-v2` of a local OrchardLinux/linux worktree (driver: `drivers/gpu/drm/imagination/pvr_apple_t8015.c`, `pvr_apple_g10p_layout.c`) | not pushed yet |
 | Orchard build tool | a plain checkout of OrchardLinux/orchard `main` | — |
 | GFX firmware `apple/gfx-t8015.bin` | extracted from the iOS 16.7.x `iPhone10,2` kernelcache (`AGXFirmwareKextG10PRTBuddy` image, sha256 `bd7b98e2…`), see `tools/kc_fwscan.py` | **never**: it goes onto the phone in RAM only |
 | Phone-side scripts | [`device/`](device/) | yes |
 | SSH to the phone | the Orchard RAM-boot key, USB network `172.16.42.1` | key is private |
+| Boot sender | `pongoterm` from a checkm8 kit (`linux-kit/pongoterm`) | — |
+| Installed system | Omarchy A on `nvme0n1p3` (tested with 0.4.1); the test payload boots our kernel in RAM, then switches to it | — |
 
 ## 2. Build
 
 ```sh
 cd <orchard checkout>
 ./bin/orchard build <omarchy-iphone>/d21-desktop-main --device d21 \
-  --kernel <linux worktree on gpu/t8015-g10p> --pongo <Pongo.bin>
+  --kernel <linux worktree on gpu/t8015-g10p-v2> --pongo <Pongo.bin>
 ```
 
 The module lands at
@@ -30,9 +32,24 @@ changes. Driver-only changes are tested by reloading the module.
 
 ## 3. Boot (only when the kernel changes)
 
-1. Put the phone in PongoOS (USB `05ac:4141`).
-2. `./bin/orchard run <omarchy-iphone>/d21-desktop-main --device d21 --no-build -y`
-3. Wait until systemd is up (the first SSH answer can come from the busybox
+1. Put the phone in PongoOS yourself (USB `05ac:4141`).
+2. Send the built payload into PongoOS and boot it:
+
+   ```sh
+   cd <checkm8 kit>
+   printf '/send <omarchy-iphone>/d21-desktop-main/out/apple-16k/linux.bin\nbootm\n' \
+     | timeout 120 ./linux-kit/pongoterm
+   ```
+
+   `Uploaded … bytes` then `LIBUSB_ERROR_NO_DEVICE` is normal: PongoOS
+   leaves USB as Linux starts. (Don't use `orchard run` here: it starts from
+   DFU mode through an exploit, which is much less reliable on this setup.)
+3. The payload's init mounts the installed root, then puts two things on
+   RAM-only tmpfs mounts so nothing is written to the install: our kernel's
+   module tree (`/usr/lib/modules/<release>`) and the RAM-boot key as root's
+   `/root/.ssh/authorized_keys` (a fresh Omarchy A install has no root key and
+   its `sudo` asks for a password). `/run/d21-desktop.log` shows each step.
+4. Wait until systemd is up (about 45 s; the first SSH answer can come from the busybox (the first SSH answer can come from the busybox
    initramfs), then copy over the scripts and the firmware (RAM only). The phone has no
    scp/sftp, so pipe files over ssh:
 
@@ -61,7 +78,8 @@ ssh $O $P 'sha256sum /run/powervr.ko'
 # 3. arm the SoC watchdog: a hang resets the phone within 30 s
 ssh $O $P 'rm -f /run/wdt.stop; setsid nohup python3 /run/t/wdt.py arm 30 \
            > /run/t/wdt.log 2>&1 < /dev/null & sleep 3; cat /run/t/wdt.log'
-# 4. load at the lowest perf state, run ONE null job, dump the heap
+# 4. load at the lowest perf state (this first removes the powervr the
+#    installed system autoloaded at boot), run ONE null job, dump the heap
 ssh $O $P 'sh /run/t/gpu-load-ko.sh; sh /run/t/gpu-null-compute.sh; \
            python3 /run/t/gpu-heapstate.py'
 # 5. unload (powers the GPU off), disarm the watchdog, temperature after
@@ -71,11 +89,17 @@ ssh $O $P 'timeout 30 rmmod powervr; touch /run/wdt.stop; sleep 7; \
 ssh $O $P '/bin/systemctl unmask --runtime sleep.target suspend.target'
 ```
 
+**Repeat and reload test** (once the single job passes): with the watchdog
+armed, run `gpu-null-compute.sh` several times in a row and stop at the first
+result that isn't `0, stamp N, fault 0`. Then `rmmod powervr`, run
+`gpu-load-ko.sh` again, and run one more job: its count and stamp restart at 1.
+
 ### Reading the result
 
 | output | meaning |
 |---|---|
-| `null compute job 1: 0, stamp 1, fault 0` and `done 1` | **pass**: the firmware ran the job and wrote its stamp |
+| `null compute job N: 0, stamp N, fault 0` and `done N` | **pass**: the firmware ran job N and wrote its stamp |
+| `insmod: … File exists` | an older powervr is still loaded; `gpu-load-ko.sh` removes it first |
 | `-110, stamp 0` | timeout: the job was never run, or never finished |
 | `RTKit: co-processor has crashed` + crashlog | firmware panic. The PC is in `r15` of the exception dump; look it up in the firmware disassembly |
 | `stamp` line of `gpu-heapstate.py` | `+0 = 1` means the end of the microsequence ran |
@@ -85,10 +109,12 @@ ssh $O $P '/bin/systemctl unmask --runtime sleep.target suspend.target'
 
 - Load powervr with `apple_perf_state=1`, the lowest power state.
 - Arm the watchdog before every load.
-- Check the battery temperature before and after (about 29–30 °C so far).
-- Run one job per test, then `rmmod`.
+- Check the battery temperature before and after (about 29–31 °C so far).
+- Run one job per test, then `rmmod`. Repeat runs only once a single job
+  passes, and stop at the first failure.
 - Stop at the first oddity and don't retry blind.
 - Never fake GPU power state or firmware fields from the host.
+- `brcmf_fw_crashed` early in boot is the Wi-Fi firmware, not the GPU.
 - If a hung test leaves a red screen, reboot. It took two reboots to get back
   to normal iOS.
 - Firmware, kernelcache bytes, `.ko` files and device-specific data never go

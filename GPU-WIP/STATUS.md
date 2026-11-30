@@ -1,24 +1,30 @@
 # A11 (G10P) GPU — where we are and what's next
 
-*Updated 2026-11-29.* For how to run the tests, see [RUNBOOK.md](RUNBOOK.md). The detailed
+*Updated 2026-11-30.* For how to run the tests, see [RUNBOOK.md](RUNBOOK.md). The detailed
 firmware and kext evidence is in
 [probe/PMP-PROTOCOL-RECONCILED.md](probe/PMP-PROTOCOL-RECONCILED.md).
 
 ## Where we are
 
-**The first null compute job completed on the A11 GPU under Linux (2026-11-29, job 11):**
+**Null compute jobs run reliably on the A11 GPU under Linux.** The first one
+completed on 2026-11-29 (job 11). On 2026-11-30, with the clean series and on a
+fresh Omarchy A 0.4.1 install, these all passed:
 
 ```
-powervr 204000000.gpu: null compute job 1: 0, stamp 1, fault 0
+null compute job 1: 0, stamp 1, fault 0     (test 12: single job)
+null compute job 1: 0, stamp 1, fault 0     (test 13: three in a row)
+null compute job 2: 0, stamp 2, fault 0
+null compute job 3: 0, stamp 3, fault 0
+null compute job 1: 0, stamp 1, fault 0     (test 13: after rmmod + insmod)
 compute submitted 1 done 1 pending 0
 ```
 
 - **Firmware crash, oops, MMU fault:** none.
-- **Unload:** `rmmod` was clean.
-- **Battery:** 29.7 °C before and after.
-- **Watchdog:** armed for the test and never fired.
-
-What works:
+- **Unload:** every `rmmod` was clean.
+- **Battery:** 31.1–31.3 °C throughout.
+- **Watchdog:** armed for every load and never fired.
+- **Ring-12 power request:** not needed. The WIP commit was dropped and the
+  ring-12 area stays all zero.
 
 | step | state |
 |---|---|
@@ -26,31 +32,30 @@ What works:
 | GFX-KF (RTKit v12) firmware boot from RAM, init accepted | works |
 | Driver probe (`powervr`, `apple,t8015-gpu`), runtime PM | works |
 | Compute job queued from the host ring into the scheduler pool | works |
-| Firmware powers the GPU unit and runs the microsequence (start → wait → finalize → end) | works |
-| Stamp written, job retired, context dropped from the queue | **works (new)** |
+| Firmware powers the GPU and runs the microsequence (start → wait → finalize → end) | works |
+| Stamp written, job retired, context dropped from the queue | works |
+| Several jobs back to back; module reload, then another job | **works (new)** |
 | A real shader (PDS/USC) writing memory | not started |
 | Fragment/geometry (render) jobs | not started |
 | Mesa userspace | not started |
 
-### The last two blockers (both fixed with values the iOS kext uses)
+### What got the null job through (values the iOS kext uses)
 
-1. **Each engine had zero units, so the GPU was never powered.** The
+1. **Each engine had zero job slots, so the GPU was never powered.** The
    firmware copies `P+0x1600/+0x1604/+0x1608` into its engine table
-   (fw `0x197c0`, `0xcc80`). The power-on loop (fw `0x3a80`) only powers units
-   in that mask. The AGXG10P kext writes `(1 << n) - 1` there. We use 1 unit
-   per engine, which matches what the A10 needs (commit `8e00d466843a`).
+   (fw `0x197c0`, `0xcc80`), and the power-on loop (fw `0x3a80`) only serves
+   slots in that mask. The AGXG10P kext writes `(1 << n) - 1` there, where n
+   is its GTP, FRG and CDM slot count. We use one slot per engine, as the A10
+   does.
 2. **The context state's idle pointer was null.** When a job retires,
-   fw `0x65f6` walks the queue's context list and reads `*[ctx+0]`. A null
-   pointer crashed the firmware right after the stamp was written. The kext
-   sets `+0` to a per-context word, `+4` to a context number and `+8` to 0
-   (commit `786063cf4e0d`).
+   fw `0x65f6` walks the queue's context list and reads `*[ctx+0]`. The kext
+   sets `+0` to a per-context word, `+4` to a context number and `+8` to 0.
 
-### Kernel series (local branch `gpu/t8015-g10p`, not pushed)
+### Kernel series (local branch `gpu/t8015-g10p-v2`, not pushed)
 
 ```
-786063cf4e0d drm/imagination: Give the G10P context state an idle word
-8e00d466843a drm/imagination: Give each G10P engine one unit to power
-a8f8fd3391e4 WIP: drm/imagination: Ask the G10P firmware to power the GPU up
+06810b8821fe drm/imagination: Give the G10P context state an idle word
+022ea709d9fa drm/imagination: Give each G10P engine one job slot
 d695e5e6b56f drm/imagination: Write G10P compute jobs as the AGXG10P kext does
 60d698e5a898 drm/imagination: Give the A11 G10P queues their context lists
 de821bf0665a drm/imagination: Give the A11 G10P firmware its TLB generations
@@ -62,41 +67,43 @@ de821bf0665a drm/imagination: Give the A11 G10P firmware its TLB generations
 f2374c12a556 drm/imagination: Boot the A11 (T8015) G10P GFX firmware
 ```
 
-The base is OrchardLinux/linux `6e58c497fa30`. Upstream `main` has moved since
-then: it now has A8 compute and render, A7 boot, and the A10 settle-time change.
+This is the tested tree: test 12 and 13 ran this code. The base is
+OrchardLinux/linux `6e58c497fa30`. Upstream `main` has moved since then: it
+now has A8 compute and render, A7 boot, and the A10 settle-time change. The
+only commit left that can't go upstream as it is: the DEBUG debugfs trigger.
 
 ### Known unknowns
 
-- **The real unit counts.** The kext reads `n0/n1/n2` from its GPU config
-  object (`+0x38c/+0x390/+0x394`), and `n0` is also the number of 20-byte unit
-  records. They aren't in the ADT. We use 1 for now, which works.
-- **Whether the WIP ring-12 power request (`a8f8fd3391e4`) is needed.** iOS
-  never sends command `0xe` from the host, so it probably isn't.
+- **The real slot counts.** The kext reads them from its accelerator object
+  (`+0x38c/+0x390/+0x394`, printed as `GTPSlots/FRGSlots/CDMSlots`); `+0x378`
+  to `+0x384` are TEs, VCEs, GPs and IPF pipes. No code in the AGXG10P kext
+  stores to those fields directly, and they aren't in its IOKit personality
+  or the ADT, so they are filled some indirect way. One slot per engine works
+  for one job at a time; more slots would only matter for jobs running
+  concurrently.
 - **`ctx+0xc`.** The kext fills it from config (`min(cfg[+0x1900]|[+0x54c],
   cfg[+0x1908])`). We leave it at 0, which marks the context done at once.
+- **Completion IRQ.** The driver still waits on the stamp; each job also goes
+  through a runtime-PM resume (`RTKit: Initializing` before every job).
 
 ## Path forward
 
 In order:
 
-1. **Clean up the null job.**
-   - Test without `a8f8fd3391e4` and drop it if the job still passes.
-   - Run several jobs back to back, then a module reload followed by another job.
-   - Find the real unit counts in the kernelcache.
-2. **Squash and send upstream.** Fold the series into reviewable commits, without the
-   DEBUG/WIP ones, and rebase on current OrchardLinux/linux `main`. That means
-   the shared 8 Plus/8 dtsi and a D211 entry. Then open a PR through the
-   ryzensnyper fork, when asked.
-3. **Run a real compute shader.** Start from the A10's first working dispatch
+1. **Squash and send upstream.** Rebase `gpu/t8015-g10p-v2` on current
+   OrchardLinux/linux `main` (the shared 8 Plus/8 dtsi and a D211 entry), keep
+   the debugfs trigger out of the PR, then open a PR through the ryzensnyper
+   fork, when asked.
+2. **Run a real compute shader.** Start from the A10's first working dispatch
    (OrchardLinux/gpu `a10/COMPUTE.md`, run 66): Apple's CDM record, PDS
    program and an empty USC kernel. Point the stream at it and expect a
    completion with no fault. Then try a store-marker kernel that writes a known
    value to memory. The A11 ISA framing (6-byte quantum) and field layout in
    `kb/` are the encoding reference.
-4. **Wire job completion to the firmware's IRQ and event ring.** At the moment
-   the driver waits on the stamp.
-5. **Fragment and geometry jobs, then Mesa** (`src/imagination` with a G10P
+3. **Wire job completion to the firmware's IRQ and event ring,** instead of
+   polling the stamp, and keep the GPU powered between close jobs.
+4. **Fragment and geometry jobs, then Mesa** (`src/imagination` with a G10P
    variant), and only after that a desktop.
 
-Rough estimate: the null job is done; a real compute shader is about 30–40 %
-of the way; a desktop is about 5–10 %.
+Rough estimate: the null job path is done and solid; a real compute shader is
+about 35–45 % of the way; a desktop is about 5–10 %.

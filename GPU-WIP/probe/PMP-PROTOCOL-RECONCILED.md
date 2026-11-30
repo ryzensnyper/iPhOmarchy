@@ -955,3 +955,25 @@ powervr unloaded after the job.
 * What it took after d695e5e6b56f: P+0x1600/4/8 engine unit masks = 1 (8e00d466843a) and ctx-state +0/+4/+8
   (786063cf4e0d). The ring-12 power request (WIP a8f8fd3391e4) is still in the build and may be unnecessary;
   to test, drop it.
+
+## 2026-11-30: slot counts, no ring-12, repeat and reload (tests 12–13)
+
+- **What the P+0x1600 masks are.** The kext's `P` writer (0x3086c) reads
+  them from `[dev+0x1f0]`, which is its IOService provider (the
+  AGXAcceleratorG10P object, set in `start` at 0x21cc0). A describe routine
+  (0x2780..0x29ec) prints that object's `+0x378 %uTEs`, `+0x37c %uVCEs`,
+  `+0x380 %uGPs`, `+0x384 %uIPFPipes`, `+0x38c %uGTPSlots`,
+  `+0x390 %uFRGSlots`, `+0x394 %uCDMSlots` (format strings resolved in the
+  kernelcache; the kext's text starts at file offset 0x2715000, its strings
+  0x160c000 below). So `P+0x1600 = (1<<GTPSlots)-1`, `+0x1604 = (1<<FRGSlots)-1`,
+  `+0x1608 = (1<<CDMSlots)-1`, and the 0x14-byte records counted by `+0x38c`
+  are per GTP slot. No instruction in the kext stores to `+0x378..+0x397`
+  except memsets, and the IOKit personality has no config, so the values come
+  in some indirect way. Not found yet.
+- **Test 12** (Omarchy A 0.4.1 root, branch without `a8f8fd3391e4`): one job,
+  `0, stamp 1, fault 0`, pool `+0=3`, ring-12 area all zero, clean rmmod. The
+  ring-12 power request is not needed.
+- **Test 13**: jobs 1, 2, 3 back to back (stamps 1, 2, 3; ring 2 cons/prod
+  1, 2, 3), then rmmod + insmod and job 1 again (stamp 1). No fault, no oops,
+  31.1–31.3 °C, watchdog never fired. Each job is preceded by a runtime-PM
+  resume (`RTKit: Initializing`).
