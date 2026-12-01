@@ -1,10 +1,11 @@
 # GPU-WIP — Apple A11 / T8015 (**G10P**) GPU research
 
-> **Status (2026-11-30): null compute jobs run reliably on the D21.**
-> The G10P firmware boots from RAM, takes compute jobs from the host, powers
-> the GPU, runs the microsequence and writes the completion stamps, with no
-> fault or crash: three jobs in a row and a module reload all pass. No shader
-> has run yet and nothing is drawn.
+> **Status (2026-12-01): null compute jobs run reliably on the D21, and the
+> GPU reads our compute dispatch record.** The G10P firmware boots from RAM,
+> takes compute jobs, powers the GPU and writes completion stamps; repeated
+> jobs and module reloads pass. The CDM kernel record and ESL state program,
+> reverse-engineered from AGXMetalA11, are fetched by the GPU (test 14e), but
+> the first store-marker shader doesn't write its marker yet. Nothing is drawn.
 > **Start here:** [STATUS.md](STATUS.md) for the current state and next steps,
 > [RUNBOOK.md](RUNBOOK.md) for how to build, boot and run the tests safely, and
 > [`device/`](device/) for the phone-side scripts.

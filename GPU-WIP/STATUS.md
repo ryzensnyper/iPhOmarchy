@@ -1,109 +1,139 @@
 # A11 (G10P) GPU — where we are and what's next
 
-*Updated 2026-11-30.* For how to run the tests, see [RUNBOOK.md](RUNBOOK.md). The detailed
-firmware and kext evidence is in
+*Updated 2026-12-01.* This is the file to read first when resuming. For how
+to run the tests, see [RUNBOOK.md](RUNBOOK.md). The compute-dispatch reverse
+engineering is in [probe/G10P-CDM-RECORD.md](probe/G10P-CDM-RECORD.md); the
+older firmware and kext evidence is in
 [probe/PMP-PROTOCOL-RECONCILED.md](probe/PMP-PROTOCOL-RECONCILED.md).
 
 ## Where we are
 
-**Null compute jobs run reliably on the A11 GPU under Linux.** The first one
-completed on 2026-11-29 (job 11). On 2026-11-30, with the clean series and on a
-fresh Omarchy A 0.4.1 install, these all passed:
-
-```
-null compute job 1: 0, stamp 1, fault 0     (test 12: single job)
-null compute job 1: 0, stamp 1, fault 0     (test 13: three in a row)
-null compute job 2: 0, stamp 2, fault 0
-null compute job 3: 0, stamp 3, fault 0
-null compute job 1: 0, stamp 1, fault 0     (test 13: after rmmod + insmod)
-compute submitted 1 done 1 pending 0
-```
-
-- **Firmware crash, oops, MMU fault:** none.
-- **Unload:** every `rmmod` was clean.
-- **Battery:** 31.1–31.3 °C throughout.
-- **Watchdog:** armed for every load and never fired.
-- **Ring-12 power request:** not needed. The WIP commit was dropped and the
-  ring-12 area stays all zero.
+**Null compute jobs run reliably, and the GPU reads our compute dispatch
+record; no shader has visibly run yet.**
 
 | step | state |
 |---|---|
 | Fender power, RGX identity | works |
 | GFX-KF (RTKit v12) firmware boot from RAM, init accepted | works |
 | Driver probe (`powervr`, `apple,t8015-gpu`), runtime PM | works |
-| Compute job queued from the host ring into the scheduler pool | works |
-| Firmware powers the GPU and runs the microsequence (start → wait → finalize → end) | works |
-| Stamp written, job retired, context dropped from the queue | works |
-| Several jobs back to back; module reload, then another job | **works (new)** |
-| A real shader (PDS/USC) writing memory | not started |
+| Null compute job (terminate-only stream): queued, run, stamp, retired | works (2026-11-29) |
+| Several jobs back to back; module reload, then another job | works (2026-11-30) |
+| CDM kernel record, as AGXMetalA11 writes it, fetched by the GPU | **works (14e, 2026-12-01)** |
+| ESL state program, LoadShader, kernel, store | **not proven**: the store-marker kernel completes but writes nothing (14c) |
 | Fragment/geometry (render) jobs | not started |
 | Mesa userspace | not started |
 
-### What got the null job through (values the iOS kext uses)
+### Shader test results (debugfs `apple_g10p_shader`, modes a–g)
 
-1. **Each engine had zero job slots, so the GPU was never powered.** The
-   firmware copies `P+0x1600/+0x1604/+0x1608` into its engine table
-   (fw `0x197c0`, `0xcc80`), and the power-on loop (fw `0x3a80`) only serves
-   slots in that mask. The AGXG10P kext writes `(1 << n) - 1` there, where n
-   is its GTP, FRG and CDM slot count. We use one slot per engine, as the A10
-   does.
-2. **The context state's idle pointer was null.** When a job retires,
-   fw `0x65f6` walks the queue's context list and reads `*[ctx+0]`. The kext
-   sets `+0` to a per-context word, `+4` to a context number and `+8` to 0.
+All with one thread, no buffers, the ESL program and kernel in a page mapped
+at the G10P code base `0x1100000000`; stream at data `+0x400`.
 
-### Kernel series (local branch `gpu/t8015-g10p-v2`, not pushed)
+| test | what it runs | result |
+|---|---|---|
+| 14a | record → ESL = `stop` | stamp, fault 0 |
+| 14b | record → ESL = LoadShader + `stop`; kernel = `stop` | stamp, fault 0 |
+| 14c | as 14b, kernel = `mov_imm` ×3 + `device_store i32` + `stop`, target `0x1100000800` | completes, **marker not written** |
+| 14d | as 14c plus Apple's closing `00de 0000 0040` | completes, marker not written |
+| 14e | as 14b, record word 1 → `0x1108000000` (unmapped) | **job hangs (-110, stamp 0)** ⇒ the CDM reads the record and fetches the ESL |
+| 14f | as 14b, LoadShader → kernel at `0x1108000040` (unmapped) | **built, not run yet** |
+| 14g | as 14c, store target `0x1108000000` (unmapped) | **built, not run yet** |
+
+A hang is the useful signal: the driver has no MMU-fault reporting on the A11
+yet, so a fault shows up only as a timed-out job. `rmmod` still works after
+such a hang ("GPU did not retire its jobs before removal").
+
+### What we learned from AGXMetalA11 (iOS 16.7.16) — details in probe/G10P-CDM-RECORD.md
+
+- **G10P compute has no PDS.** The CDM kernel record (8 words) is
+  `{header, esl_addr|flags, grid×tg x/y/z, tg x/y/z}`; word 1 points at an
+  **ESL state-load program**, which is USC code: buffer/uniform DMAs, then a
+  64-bit **LoadShader** word that starts the kernel, then `stop` (`0x0108`).
+- All USC/ESL addresses are 32-bit offsets inside the window at
+  `0x1100000000`, the value the AGXG10P kext writes to `P+0x10/+0x18`.
+- The stream ends with `0x80000000`, as the null job does.
+- The A11's instructions are Mesa/AGX encodings (checked against Apple's
+  G10P driver kernels): 32-bit `mov_imm` = `0x62 | bit 8`, `device_store` =
+  opcode `0x45` with bit 26 clear (different from the AGX docs).
+
+### Kernel series (local only, never pushed)
+
+Branch **`gpu/t8015-g10p-v3`** in `~/orchard-wt/linux-g10p`: the v2 series
+rebased on OrchardLinux/linux `main` `4e780b2384ee` (one conflict: upstream's
+`apple_start` debugfs file next to our null-compute trigger, both kept).
 
 ```
-06810b8821fe drm/imagination: Give the G10P context state an idle word
-022ea709d9fa drm/imagination: Give each G10P engine one job slot
-d695e5e6b56f drm/imagination: Write G10P compute jobs as the AGXG10P kext does
-60d698e5a898 drm/imagination: Give the A11 G10P queues their context lists
-de821bf0665a drm/imagination: Give the A11 G10P firmware its TLB generations
-2d00a8de3d83 drm/imagination: Use the G10P work-ring entry format
-90ef92156ee4 DEBUG: drm/imagination: apple: debugfs null compute job
-6e6d617ae9cd drm/imagination: Queue compute jobs on the A11 (T8015)
-035ab29bb167 drm/imagination: Give the A11 (T8015) GPU an ID
-4d3180815bbd arm64: dts: apple: t8015: Add the GPU
-f2374c12a556 drm/imagination: Boot the A11 (T8015) G10P GFX firmware
+fff42f5cc2fd DEBUG: … G10P kernel fetch and store tests 14f/14g
+f8f8180401dc DEBUG: … G10P record fetch test 14e
+d3f4b384158b DEBUG: … G10P store-marker shader tests 14c/14d
+a8e6619b750f DEBUG: … debugfs G10P shader tests 14a/14b
+2a7b56b218b9 drm/imagination: Give the G10P context state an idle word
+a1c9e849e464 drm/imagination: Give each G10P engine one job slot
+f6e475eddcf7 drm/imagination: Write G10P compute jobs as the AGXG10P kext does
+06c1743771f0 drm/imagination: Give the A11 G10P queues their context lists
+b52b461a29a1 drm/imagination: Give the A11 G10P firmware its TLB generations
+8aa14278a758 drm/imagination: Use the G10P work-ring entry format
+05da42269a13 DEBUG: drm/imagination: apple: debugfs null compute job
+7a0ce5a797ff drm/imagination: Queue compute jobs on the A11 (T8015)
+a84b8ccafab4 drm/imagination: Give the A11 (T8015) GPU an ID
+550d2bed523c arm64: dts: apple: t8015: Add the GPU
+989fef43114e drm/imagination: Boot the A11 (T8015) G10P GFX firmware
 ```
 
-This is the tested tree: test 12 and 13 ran this code. The base is
-OrchardLinux/linux `6e58c497fa30`. Upstream `main` has moved since then: it
-now has A8 compute and render, A7 boot, and the A10 settle-time change. The
-only commit left that can't go upstream as it is: the DEBUG debugfs trigger.
+Why v3: the v2 base (`6e58c497`) predates upstream's BCM4357 changes
+(`0e6a30d66e9a` OTP/calibration read, `d5aa4bf0bb6b` D3 sleep). With v2,
+Wi-Fi failed on every test boot (`FW failed to initialize`); with v3 it
+connects. `gpu/t8015-g10p-v2` (the tree tests 12–14d ran) is kept unchanged.
+The DEBUG commits never go upstream.
 
 ### Known unknowns
 
-- **The real slot counts.** The kext reads them from its accelerator object
-  (`+0x38c/+0x390/+0x394`, printed as `GTPSlots/FRGSlots/CDMSlots`); `+0x378`
-  to `+0x384` are TEs, VCEs, GPs and IPF pipes. No code in the AGXG10P kext
-  stores to those fields directly, and they aren't in its IOKit personality
-  or the ADT, so they are filled some indirect way. One slot per engine works
-  for one job at a time; more slots would only matter for jobs running
-  concurrently.
-- **`ctx+0xc`.** The kext fills it from config (`min(cfg[+0x1900]|[+0x54c],
-  cfg[+0x1908])`). We leave it at 0, which marks the context done at once.
-- **Completion IRQ.** The driver still waits on the stamp; each job also goes
-  through a runtime-PM resume (`RTKit: Initializing` before every job).
+- **Why the store-marker kernel writes nothing.** 14f and 14g split it: a
+  hang in 14f means LoadShader is decoded and the kernel fetched; a hang in
+  14g means the kernel runs and its store issues.
+- **Record header and LoadShader fields we assumed:** header `3` (≤ 32
+  temps), word 1 flag `4` (one 16-register chunk), LoadShader bits 36–37 = 0
+  (from `state+0x348`, not decoded).
+- **The real slot counts** (`GTPSlots/FRGSlots/CDMSlots`); one per engine
+  works for one job at a time.
+- **`ctx+0xc`**, left at 0.
+- **Completion IRQ:** the driver polls the stamp; every job goes through a
+  runtime-PM resume (`RTKit: Initializing`), and the job sequence restarts at
+  1 after each firmware boot (by design).
+- **MMU-fault reporting on the A11:** missing; a fault looks like a timeout.
 
-## Path forward
+## Next session: start here
 
-In order:
+1. **Run 14f and 14g** (module from fff42f5cc2fd, already in the payload
+   built on 2026-12-01). One fresh PongoOS boot: control null job, 14b, then
+   **14f alone**; if 14f hangs, a second boot for **14g alone** (each hang
+   leaves the GPU stuck until reboot; `rmmod` works). See RUNBOOK §5.
+2. Depending on the result:
+   - 14f does **not** hang → LoadShader isn't decoded as assumed: re-read
+     `ProgramVariantESLState` (`0x209e18214..0x209e182c0`) and
+     `setComputeImageBlockData`, and check how the ESL program's first word
+     must look (the trivial Apple ESL may need the DMA/`0x58` words).
+   - 14f hangs, 14g does **not** → the kernel starts but the store doesn't
+     issue or isn't encoded right: compare against more Apple stores, try
+     `wait` (`0x0038`) before `stop`, try a uniform-based address.
+   - both hang → the store issues; then the write goes somewhere we don't
+     read (address translation, cache): read back over a wider range.
+3. Add MMU-fault reporting for T8015 (fault banks / firmware fault event), so
+   faults stop looking like timeouts.
+4. Later: squash for upstream (v3 minus DEBUG), completion IRQ, render jobs,
+   Mesa.
 
-1. **Squash and send upstream.** Rebase `gpu/t8015-g10p-v2` on current
-   OrchardLinux/linux `main` (the shared 8 Plus/8 dtsi and a D211 entry), keep
-   the debugfs trigger out of the PR, then open a PR through the ryzensnyper
-   fork, when asked.
-2. **Run a real compute shader.** Start from the A10's first working dispatch
-   (OrchardLinux/gpu `a10/COMPUTE.md`, run 66): Apple's CDM record, PDS
-   program and an empty USC kernel. Point the stream at it and expect a
-   completion with no fault. Then try a store-marker kernel that writes a known
-   value to memory. The A11 ISA framing (6-byte quantum) and field layout in
-   `kb/` are the encoding reference.
-3. **Wire job completion to the firmware's IRQ and event ring,** instead of
-   polling the stamp, and keep the GPU powered between close jobs.
-4. **Fragment and geometry jobs, then Mesa** (`src/imagination` with a G10P
-   variant), and only after that a desktop.
+Rough estimate: null job path done; a real compute shader about 50 % of the
+way; a desktop 5–10 %.
 
-Rough estimate: the null job path is done and solid; a real compute shader is
-about 35–45 % of the way; a desktop is about 5–10 %.
+## Other open items from the same sessions (not GPU)
+
+- **Lock screen looked black (Omarchy A 0.4.1):** the lock draws the
+  wallpaper under a scrim of the theme background at 70 %, darkened further
+  on dark themes, which leaves about a third of the wallpaper's brightness.
+  Worked around on the D21 with `~/.config/omarchy/shell.toml`
+  `[lock] scrim-alpha = 0.35` (user config, not package code). For omarchy-a:
+  lighten the default; and `plugins/lock/Service.qml:986` assigns the
+  undeclared `displaysBlank` in `woke()`, which throws on every wake and skips
+  re-arming the idle-blank timer and resuming the fingerprint reader.
+- 0.4.1 still calls `omarchy-greeter-theme-publish`, which isn't installed
+  (harmless warning).

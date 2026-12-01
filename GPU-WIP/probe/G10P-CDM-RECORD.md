@@ -1,0 +1,188 @@
+# G10P compute dispatch record — offline RE of AGXMetalA11 (2026-11-30)
+
+Source: `AGXMetalA11` (`/System/Library/Extensions/AGXMetalA11.bundle`) from the
+iOS 16.7.16 (20H392, iPhone10,2) dyld shared cache, extracted with
+`ipsw extract --dyld` then `ipsw dyld extract … AGXMetalA11`. The image keeps its
+C++ symbols, so every function below is named. Addresses are the cache VAs. No
+Apple bytes are kept in this repository; only the layout and formulas.
+
+Why offline: the A10's first shader (OrchardLinux/gpu run 66) used words captured
+under a jailbroken iPadOS. The same capture failed to come up on the D21
+(palera1n rootless on iOS 16.7.16 never brought up its telnetd), so the G10P
+record is reconstructed from the Metal driver instead.
+
+## Call path
+
+```
+-[AGXA11FamilyComputeContext dispatchThreadgroups:threadsPerThreadgroup:]   0x209ddfdb4
+ └ ComputeContext::executeKernel                                             0x209de8038
+    └ ComputeService::executeKernelCommonImpl  (grid/threadgroup state)      0x209de5c4c
+       └ ComputeContext::performEnqueueKernel                                0x209de3878
+          ├ ComputeUSCStateLoader::emitComputeProgramVariantAndArguments    0x209dac2d0
+          │    writes the argument tables, the program's data blob, then
+          │    THE CDM KERNEL RECORD (tail, 0x209dac824..0x209dac954)
+          └ agxaReserveCDMTokenSpace                                         0x209da1ad0
+```
+
+## The record (default threadgroup distribution: 8 words, 0x20 bytes)
+
+Written at the stream pool's write pointer (`pool[idx].+0x28`, advanced by 0x20):
+
+| word | value | notes |
+|---|---|---|
+| 0 | `prog[+0x788]` | header, fixed per compiled program (formula below) |
+| 1 | `data_va` with bits 0..5 replaced by `prog[+0x78c]` | `data_va` = this dispatch's copy of the program data blob (64-byte aligned in data pool `+0xc8`) |
+| 2 | `grid.x * tg.x` | total threads per dimension |
+| 3 | `grid.y * tg.y` | |
+| 4 | `grid.z * tg.z` | |
+| 5 | `tg.x & 0x7ff` | threads per threadgroup |
+| 6 | `tg.y & 0x7ff` | |
+| 7 | `tg.z & 0x7ff` | |
+
+Two other variants exist: distribution 3 (0x20 bytes, header pair at
+`prog[+0x7a8/+0x7ac]`, grid counts not multiplied) and distribution 2 (0x1c bytes,
+header at `prog[+0x7c8]` and a 64-bit field). The A10's record
+(`0x2103, data, code, 0, 0, 0, 0x40000000, 0`) has a different layout: G10P
+carries the grid in the record.
+
+## No PDS: the data blob is an ESL program run by the USC
+
+G10P has no PDS stage for compute. Word 1 of the record points at an **ESL
+("encoder state load") program**, built once per kernel by
+`ESLStateLoadEncoderGen1` (ctor `0x209deae00`, `finish()` `0x209deb544`) and
+copied per dispatch by `emitUscStateLoad<LdShdrTransformCompute>` (`0x209debaa8`),
+which only patches buffer addresses into its DMA instructions. It is USC code:
+it ends with the same `stop` the A10 uses.
+
+`finish()` emits, in order:
+
+1. the **LoadShader** word (8 bytes, from encoder `+0x60`). This launches the
+   kernel;
+2. an optional 4-byte word `0x58 | n<<8 …` (encoder `+0x5a` nonzero);
+3. either `0x0108` (**stop**, 2 bytes) when the encoder has no continuation
+   (`+0x30 == -1`), or `0x0038` plus a 6-byte jump
+   `0xc040 | ((addr>>1)&0x7fff)<<17, addr>>16` to it.
+
+The DMA instructions (uniform/image/sampler loads) come before these;
+a kernel with no buffers has none. So **the trivial ESL program is
+LoadShader (8 B) + `0x0108` (2 B)**.
+
+### LoadShader word (`ProgramVariantESLState` 0x209e18214..0x209e182c0, then the
+variant ctor 0x209e02ed4 and `setComputeImageBlockData` 0x209dec200)
+
+| bits | value |
+|---|---|
+| 0..3 | `0xf` |
+| 4..7 | temp registers: `ceil(max(2*regs-1, 0)+1 … /16)` chunks of 16, 16 encoded as 0 (`encodeTmpRegSize`: `TmpRegChunk`=16, `MaxTmpRegChunks`=16) |
+| 8 | threadgroup (local) memory used |
+| 16 | 1 = no imageblock data (compute without imageblocks) |
+| 17..21 | local memory in 2048-byte chunks, 32 encoded as 0 (`encodeLmSize`) |
+| 22..35 | imageblock fields (0 here) |
+| 36..37 | `state+0x348 >> 6`, capped at 3 (unknown; 0 for a trivial kernel, to be checked) |
+| 38..63 | kernel USC address `>> 6` (low 32 bits of the VA; 64-byte aligned) |
+
+## Address window
+
+Word 1 and the LoadShader address are 32-bit. The driver keeps the ESL copies
+and the shader code in heaps whose GPU VA is `offset + 0x1100000000` (the
+variant ctor adds that constant at `0x209e045ac`), which is exactly what the
+AGXG10P kext writes to `P+0x10/+0x18`. So the ESL blob and the kernel must sit
+in the 4 GB window at `0x1100000000`; our layout already sets those two bases.
+
+## Stream
+
+- Record per dispatch (above), then **`0x80000000`** to end the stream
+  (`endComputePass` 0x209de4ce8); the same word our null job uses.
+- `0xc0000160` is written after a dispatch only for the special pools
+  0x17..0x19; not needed for a plain dispatch.
+
+## Header formula (`ComputeProgramVariant` ctor, 0x209e04988..0x209e04a50)
+
+`R = prog[+0x278]` is the **ESL encoder** (not the compiler reply):
+
+```
+t   = max(R[+0x54], reply_field_6) + 0x1f          ; register/temp count, rounded
+h0  = (t < 0x20) ? 3 : ((t>>5) == 8 ? 1 : (((t>>4) & 0xe) | 1))
+h0 |= ((R.u8[+0x58] << 1) + 0xe) & 0x1f0
+h0 |= ((R.u8[+0x00] << 7) + 0x180) & 0xe00
+w1lo = (shared-size granule term from max(R.u8[+0x50], R.u8[+0x24])) << 2 & 0x3c
+     | ((R[+0x10] - R[+0x8]) < 0x100 ? (R[+0x10]-R[+0x8]) >> 6 & 3 : 0)
+prog[+0x788] = h0, prog[+0x78c] = w1lo
+```
+
+- `R[+0x10] - R[+0x8]`: ESL program size; `(size >> 6) & 3` is the number of
+  extra 64-byte lines when the program is under 0x100 bytes.
+- `R.u8[+0x58]`: highest shared register written by the ESL DMAs (0 with no
+  buffers). `R.u8[+0x24]`: the kernel's register count from the compiler reply.
+  `R.u8[+0x0]`, `R[+0x54]`, `R.u8[+0x50]`: 0 after the ctor; not set on the
+  trivial path as far as read.
+- The globals are `TmpRegChunk` = 16 and `MaxTmpRegChunks` = 16.
+
+**Trivial kernel (one thread, no buffers, ≤ 32 temps):** word 0 = `3`; word 1
+low bits = `4` (one 16-register chunk); so the record is
+`{3, esl_off | 4, 1, 1, 1, 1, 1, 1}`, then `0x80000000`.
+
+## First G10P shader tests (proposed)
+
+Map one page at `0x1100000000` (ESL at +0, kernel at +0x40), stream in the
+existing data page:
+
+- **14a** ESL = `0x0108` only (no LoadShader): CDM fetches and runs the state
+  program, no kernel. Record `{3, 0x1100000000_lo | 4, 1,1,1, 1,1,1}`, `0x80000000`.
+- **14b** ESL = LoadShader(kernel at +0x40, 1 chunk, no LM, no imageblock) +
+  `0x0108`; kernel = `0x0108`.
+- **14c** a store-marker kernel writing a known value, once 14b passes.
+
+## Results (2026-11-30, DEBUG commit c4e19639afda)
+
+| test | result |
+|---|---|
+| control null job | stamp 1, fault 0 |
+| 14a: record + ESL `stop` | stamp 1, fault 0 |
+| 14b: record + ESL LoadShader + `stop`; kernel `stop` | stamp 1, fault 0 |
+
+Clean rmmod, 27.5 → 28.3 °C, watchdog never fired, no GPU errors in dmesg.
+A completion with no fault does not show that the USC ran either program:
+neither has a visible effect. 14c (a kernel that stores a marker) is the proof.
+
+## Results 14c/14d (2026-12-01, DEBUG commit 705a2d168eb5)
+
+Store-marker kernel (`mov_imm` ×3, `device_store i32 r0 -> [r2:r3]`, `stop`;
+target `0x1100000800`): both modes complete (stamp, fault 0, no GPU errors) but
+**the marker is not written** (target reads 0). 14d (Apple's `00de 0000 0040`
+before `stop`) is the same. So far nothing shows that the CDM runs our record,
+the ESL program or the kernel: every result so far is also what we'd see if
+the record were skipped.
+
+Next: make the fetch observable. Point record word 1 at an unmapped
+address in the code window; an MMU fault means the CDM reads the ESL program.
+
+## Results 14e (2026-12-01, kernel rebased on OrchardLinux main, DEBUG f8f8180401dc)
+
+| test | result |
+|---|---|
+| control, 14b | stamp, fault 0 (as before, new base) |
+| 14c | completes, marker still 0 |
+| **14e**: record word 1 → code base + 128 MiB (unmapped) | **job times out (-110), stamp 0**; no fault reported (no T8015 fault path yet) |
+
+So the CDM reads the record and fetches the ESL program from word 1: the
+record format is right at least that far. The failure in 14c is after that:
+LoadShader, the kernel, or the store. rmmod still works after the hang
+("GPU did not retire its jobs before removal").
+
+Next tests to localize: LoadShader pointing at an unmapped kernel address
+(hang ⇒ LoadShader is decoded and the USC fetches the kernel); then the
+store target unmapped (hang ⇒ the store executes).
+
+14f and 14g are built (DEBUG fff42f5cc2fd) and not run yet: f points
+LoadShader at `0x1108000040`, g points the store at `0x1108000000`.
+
+## Where the bytes come from
+
+Every word the tests write is built in the driver from the layouts above:
+the record and LoadShader from AGXMetalA11's code paths, the kernel's
+`mov_imm`/`device_store`/`stop` from the public AGX encodings (dougallj's
+applegpu, read as documentation), checked against the field statistics of
+Apple's G10P driver kernels. The only words taken directly from Apple code
+are the `stop` value `0x0108` and the 6-byte `00de 0000 0040` tail tried in
+14d. No Apple binary or kernel is copied into this repository.

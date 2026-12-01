@@ -35,7 +35,7 @@ tooling behind them. Fixes go to Orchard as pull requests (kernel work to
 | Compass (magnetometer) | ✅ reads the field in µT on the device's axes, with the factory calibration from the ADT; no heading on the desktop yet (iio-sensor-proxy only takes HID compasses) | Orchard `main` ([#261](https://github.com/OrchardLinux/orchard/pull/261)) |
 | Bluetooth (BCM4357, UART) | ✅ an Xbox controller pairs from the Bluetooth panel, reconnects by itself, and every button, stick and trigger works (the kernel now completes the short report descriptor this controller sometimes sends); audio and rumble not tested yet | in review: kernel [OrchardLinux/linux#14](https://github.com/OrchardLinux/linux/pull/14), recipe [#301](https://github.com/OrchardLinux/orchard/pull/301) |
 | Audio (codec, speaker amps, AOP microphone) | ❌ | queued |
-| GPU (G10P) | ⚠️ in progress: null compute jobs run; no shaders or drawing yet | [GPU-WIP/](GPU-WIP/), [docs/gpu-wip.md](docs/gpu-wip.md) |
+| GPU (G10P) | ⚠️ in progress: null compute jobs run and the GPU reads compute dispatch records; no working shader or drawing yet | [GPU-WIP/](GPU-WIP/), [docs/gpu-wip.md](docs/gpu-wip.md) |
 | Cameras, cellular, NFC | ❌ not started | |
 
 ### Touch ID and the Home button

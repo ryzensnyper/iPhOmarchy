@@ -1,9 +1,10 @@
 # Session handoff — A11 (G10P) GPU bring-up
 
-> **2026-11-29: superseded.** The first null compute job now completes. The
-> current state and next steps are in [STATUS.md](STATUS.md), and the test
-> procedure is in [RUNBOOK.md](RUNBOOK.md). Below is the 2026-11-12 handoff,
-> kept for history (mailbox/PMP era).
+> **Superseded: resume from [STATUS.md](STATUS.md)** (updated 2026-12-01; its
+> section "Next session: start here" is the handover), with the test procedure
+> in [RUNBOOK.md](RUNBOOK.md) and the compute-dispatch reverse engineering in
+> [probe/G10P-CDM-RECORD.md](probe/G10P-CDM-RECORD.md). Below is the
+> 2026-11-12 handoff, kept for history (mailbox/PMP era).
 
 
 *Rewritten 2026-11-12 after boot #58, immediately before a session compaction.
