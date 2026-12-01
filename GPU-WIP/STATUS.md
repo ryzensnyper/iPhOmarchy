@@ -19,7 +19,8 @@ record; no shader has visibly run yet.**
 | Null compute job (terminate-only stream): queued, run, stamp, retired | works (2026-11-29) |
 | Several jobs back to back; module reload, then another job | works (2026-11-30) |
 | CDM kernel record, as AGXMetalA11 writes it, fetched by the GPU | **works (14e, 2026-12-01)** |
-| ESL state program, LoadShader, kernel, store | **not proven**: the store-marker kernel completes but writes nothing (14c) |
+| ESL state program and LoadShader, kernel fetched | **works (14f, 2026-12-01)** |
+| Kernel store | **not proven**: the store-marker kernel completes but writes nothing (14c); 14g next |
 | Fragment/geometry (render) jobs | not started |
 | Mesa userspace | not started |
 
@@ -35,7 +36,7 @@ at the G10P code base `0x1100000000`; stream at data `+0x400`.
 | 14c | as 14b, kernel = `mov_imm` ×3 + `device_store i32` + `stop`, target `0x1100000800` | completes, **marker not written** |
 | 14d | as 14c plus Apple's closing `00de 0000 0040` | completes, marker not written |
 | 14e | as 14b, record word 1 → `0x1108000000` (unmapped) | **job hangs (-110, stamp 0)** ⇒ the CDM reads the record and fetches the ESL |
-| 14f | as 14b, LoadShader → kernel at `0x1108000040` (unmapped) | **built, not run yet** |
+| 14f | as 14b, LoadShader → kernel at `0x1108000040` (unmapped) | **job hangs (-110, stamp 0)** ⇒ the USC decodes LoadShader and fetches the kernel (2026-12-01) |
 | 14g | as 14c, store target `0x1108000000` (unmapped) | **built, not run yet** |
 
 A hang is the useful signal: the driver has no MMU-fault reporting on the A11
@@ -103,10 +104,10 @@ The DEBUG commits never go upstream.
 
 ## Next session: start here
 
-1. **Run 14f and 14g** (module from fff42f5cc2fd, already in the payload
-   built on 2026-12-01). One fresh PongoOS boot: control null job, 14b, then
-   **14f alone**; if 14f hangs, a second boot for **14g alone** (each hang
-   leaves the GPU stuck until reboot; `rmmod` works). See RUNBOOK §5.
+1. **Run 14g** (14f hung on 2026-12-01: LoadShader works). Module from
+   fff42f5cc2fd, already in the payload built on 2026-12-01. One fresh
+   PongoOS boot: control null job, 14b, then **14g alone** (a hang leaves
+   the GPU stuck until reboot; `rmmod` works). See RUNBOOK §5.
 2. Depending on the result:
    - 14f does **not** hang → LoadShader isn't decoded as assumed: re-read
      `ProgramVariantESLState` (`0x209e18214..0x209e182c0`) and

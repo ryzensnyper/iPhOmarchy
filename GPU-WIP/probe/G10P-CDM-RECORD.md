@@ -186,3 +186,10 @@ applegpu, read as documentation), checked against the field statistics of
 Apple's G10P driver kernels. The only words taken directly from Apple code
 are the `stop` value `0x0108` and the 6-byte `00de 0000 0040` tail tried in
 14d. No Apple binary or kernel is copied into this repository.
+
+## Result 14f (2026-12-01, second v3 boot)
+
+Control and 14b pass; **14f hangs (-110, stamp 0)**, no fault reported,
+`rmmod` OK, battery 29.4 → 29.8 °C. So the ESL program runs, LoadShader is
+decoded as laid out above, and the USC fetches the kernel from its address.
+What's left of 14c's failure is in the kernel itself or its store: 14g next.
