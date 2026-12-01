@@ -128,6 +128,27 @@ way; a desktop 5–10 %.
 
 ## Other open items from the same sessions (not GPU)
 
+- **Washed-out colours: fixed, PR open.** The loader framebuffer is
+  `x2r10g10b10` in Apple's linear extended range, as on the iPhone XR; marking
+  it `apple,extended-range-linear` makes simpledrm convert (Henrik's XR fix,
+  8f0e5ec65811). In `t8015-8plus.dtsi`:
+  [OrchardLinux/linux#39](https://github.com/OrchardLinux/linux/pull/39)
+  (branch `pr/t8015-8plus-linear-fb` on the ryzensnyper fork); also carried on
+  `gpu/t8015-g10p-v3` as `08d63bbdd713`, so test payloads have it. Tested on
+  the D21 on 2026-12-01.
+- **Omarchy A 0.4.2 desktop doesn't start** (reinstalled 2026-12-01; the
+  user is still `tablet`): `/usr/libexec/arch-ipad-first-theme` runs
+  `omafox setup`, and omafox 1.1.0 fails with "Omarchy Quattro (version 4) or
+  newer is required"; under `set -e` the login session exits before labwc,
+  and greetd shows `omarchy-session-failed`. RAM workaround per boot: copy the
+  script to `/run/t` with the `if command -v omafox` block disabled,
+  `mount --bind` it over the original, `rm /run/greetd.run`,
+  `systemctl restart greetd`. To report to omarchy-a. A fresh install also
+  has no saved Wi-Fi network.
+- 0.4.2's login runs a GPU probe (Zink on powervr) when a powervr render node
+  exists. Our G10P module creates none without firmware on disk, so it is
+  safe now; keep GPU firmware off the disk until the driver can take that.
+
 - **Lock screen looked black (Omarchy A 0.4.1):** the lock draws the
   wallpaper under a scrim of the theme background at 70 %, darkened further
   on dark themes, which leaves about a third of the wallpaper's brightness.

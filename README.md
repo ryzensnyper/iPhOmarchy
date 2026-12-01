@@ -21,7 +21,7 @@ tooling behind them. Fixes go to Orchard as pull requests (kernel work to
 | Omarchy-A desktop (labwc, greetd, lock-screen PIN) | ✅ v0.3.6 | [desktop/orchard-main](desktop/orchard-main/) |
 | CPUs and frequency scaling, NVMe storage, RTC, watchdog, reboot | ✅ | Orchard `main` |
 | USB networking and SSH | ✅ | Orchard `main` |
-| Display (boot framebuffer 1080×1920) and brightness | ✅ no GPU acceleration | Orchard `main` |
+| Display (boot framebuffer 1080×1920) and brightness | ✅ no GPU acceleration; colours were washed out (the 10-bit framebuffer is linear extended-range, as on the XR), fixed in [OrchardLinux/linux#39](https://github.com/OrchardLinux/linux/pull/39) | Orchard `main` |
 | Touch: multitouch with pressure and palm rejection, shared `apple_z2` driver | ✅ in Orchard `main` | [docs/touch-bringup.md](docs/touch-bringup.md) |
 | Power button | ✅ | Orchard `main` |
 | Wi-Fi (BCM4357 over PCIe) | ✅ | Orchard `main` ([#251](https://github.com/OrchardLinux/orchard/pull/251), [#252](https://github.com/OrchardLinux/orchard/pull/252)) |
