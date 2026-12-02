@@ -501,3 +501,50 @@ example register allocation: the LoadShader temp-register count) makes
 every register write a no-op. Next offline: decode `0x12` and `0xd2` from
 Apple's kernels in context, and check the LoadShader/record register counts
 against Apple's.
+
+## The A11's move is probably `0xd2`, not `0x62` (offline, 2026-12-02)
+
+**From AGXMetalA11.** `ESLStateLoadEncoderGen1::addIndirectUniformDMA`
+(`0x209deb35c`) builds three instructions per 32 uniforms:
+
+1. `0x02d2 | imm32 << 16` (6 bytes): **a register loaded with a 32-bit
+   immediate** (the byte offset), opcode byte `d2`, D in bits 9..14;
+2. `0x020e | …` (iadd, 8 bytes): base register + that register;
+3. `0x18` (or `0x38` from uniform 128 up) `| u << 9 | 3 | count << 21 |
+   reg << 27 …` (8 bytes): the uniform load itself.
+
+**From the corpus.** Apple's kernels are full of `d2 xx <imm32>`:
+`d2 10 80 ff ff ff` (`0xffffff80`), `d2 1a ff ff 00 00` (`0xffff`),
+`d2 12 ff 03 00 ff`, `d2 08 de 02 00 00`: the constants a compiler emits for a
+32-bit move. G13's `if_icmp` is `0x52` with bit 7 clear (Apple's
+`52 00 00 00 00 00`, kernel 79); with bit 7 set the A11 uses the same
+low-7 opcode for a move. So **the A11's 32-bit `mov_imm` is very likely
+`0xd2`**. G13's `0x62` (which every test kernel since 14c used) does
+something else here, which fits 14c-14x: the branches work, the moves don't.
+
+**Store layout cross-check** (G13 fields; our 8-byte store is right: the
+progress marker frames only with an 8-byte store):
+
+| store | F | mask | data | base | index |
+|---|---|---|---|---|---|
+| ours | i32 | x | r0 | **r2:r3** (register) | imm 0 |
+| Apple 79 | i32 | xyzw | r0..r3 | **u0:u1** (uniform) | r5 << 2 |
+| Apple progress marker | i8 | x | h0 | **u0:u1** | imm 0 |
+
+Kernel 79 writes no register before its store: data, index and base all
+come from the state loader. Apple uses register bases too (297 register-base
+vs 325 uniform-base long stores in `main` programs), so our form is legal.
+
+**Built** (DEBUG `f8f652841673`):
+
+- **14A:** `0xd2` moves: r0 = marker; address with D = 2, 3, then D = 4, 6
+  (the right r2:r3 whether D counts registers or halves); our store into the
+  data page; `0xaa` canary at VA 0. No hang possible (all mapped).
+- **14B:** `d2 00 01 00 00 00` (r0 = 1), Apple's `52 00 00 00 00 00`,
+  `jmp_exec_any +0`, stop: **completes** if the move loaded r0 (hangs
+  otherwise; run last).
+
+The framing of this section used a small framer over
+`kb/A11-GPU-G10P-LENGTHS.json` (6 bytes by default, 2 for `0x0108`/`0x0008`,
+per-word A11-only lengths); `tools/g10p_lengths.py` itself imports
+applegpu and wasn't run.
