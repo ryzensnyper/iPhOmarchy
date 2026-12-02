@@ -567,3 +567,9 @@ With registers loaded correctly, the store still writes nothing at either
 target. Open: the `0xd2` D unit (registers or halves: 14A covered both for
 the address, r0 is D = 0 either way), and the store itself (`0x45` may
 differ on the A11 as `0x62` did; Apple's stores take uniform bases).
+
+**Built next (DEBUG `a904a2116394`), runs on the 14A/14B boot (GPU not
+hung):** 14h/14i's Apple endings again, now with `0xd2` moves (14h/14i
+loaded nothing). **14C:** store, `41 01 00 80`, stop (kernel 79's ending);
+**14D:** store, `de 00 00 00 80 00`, `41 01 00 80`, stop; **14E:** the same
+with `…40 00`. All mapped, data-page target, CDM barrier, canary at VA 0.
