@@ -1472,3 +1472,15 @@ Offline evidence first:
 Neither has a loop; both can't hang (-n covers any junk address).
 Run: `gpu-shader-seq.sh -n -r Le Lf`. tools/g10p-check.py now frames `de`
 (6 B) and `41` (4 B).
+
+**Result (same boot, 04:55):** 14Le and 14Lf both complete (stamps 2, 3, no
+fault); code page +0x800 still 0, data page target still `0x5a5a5a5a`,
+dummy page unchanged. 34.2 °C, no errors, no recovery needed.
+
+So with ready registers, an ordinary Apple store form and Apple's ending,
+in both windows, **no store is visible to the host, the dummy page, or (14L8)
+the GPU's own next load.** The instruction is ruled out as far as the
+corpus can show. What's left is the launch: something in the job (CDM
+record header bits Apple sets from `R.u8[+0x0]`/`R[+0x54]`, the
+firmware's compute command, or a context/data-master setting) that lets
+the USC write memory at all. Loads work, so it's write-specific.
