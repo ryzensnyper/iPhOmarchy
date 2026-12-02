@@ -289,3 +289,41 @@ The open question is still whether any thread executes, and the
 cheapest decisive test is a kernel that never stops (branch to itself):
 a hang (job timeout) means threads run. It costs a reboot to recover the
 GPU.
+
+## 14n: the kernel runs (2026-12-02)
+
+Kernel `00 c0 00 00 00 00` (jmp_exec_any +0), `40 c0 46 00 00 00` (ESL-form
+absolute jump to itself), `08 01` (stop). **The job hangs**: wait returns
+-110 after 2 s, stamp stays 1, no MMU fault, no firmware fault record.
+`rmmod` works ("GPU did not retire its jobs before removal"); the desktop
+and Wi-Fi stay up.
+
+**CDM DEBUG_STATUS (RGX +0x11260) counts while the kernel runs:**
+
+| time (s) | DEBUG_STATUS cdm |
+|---|---|
+| 2002.32 | job submitted |
+| 2004.32 | 0x4dbc69 (5.09 M) |
+| 2015.15 | 0x1f2b85a (32.7 M) |
+| 2017.21 | 0x242a898 (37.9 M) |
+
+A steady ~2.55 M/s that extrapolates to zero at the submission. After the
+completed kernels it read 1 per kernel (14b-14m), where every kernel fits in
+one 64-byte line, so it plausibly counts instruction fetches (or loop
+iterations). SERV stays 1 (one kernel launched).
+
+So **threads execute**: the launch, the register count and the LoadShader
+fields are good enough, and the store kernels ran too (one fetch each). What
+stays open is the store itself: it neither writes nor faults, even to an
+unmapped address (14g). That points at the data path rather than the kernel:
+
+1. data accesses may use a different MMU context than instruction fetch
+   (a per-job data context in the firmware's command that we leave zero),
+   one where stores are dropped and faults aren't reported;
+2. the store needs something G13 doesn't (a field in the 8-byte form or a
+   `wait` before `stop`), though Apple's progress marker has neither;
+3. the target's mapping (permissions or cacheability) on the data path.
+
+Next (offline): compare the compute command we submit with the kext's, for
+VM/context and data-master fields; then a store with Apple's progress-marker
+bits (`f0`, i8) as a cheap cross-check.

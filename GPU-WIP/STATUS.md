@@ -124,7 +124,9 @@ The DEBUG commits never go upstream.
    grid 1x1x1 like ours, but Apple's streams carry the CDM barrier
    `0xc0000160` (invalidate+flush+fence) after the dispatch / before the end;
    ours had none. **14m** (store + barrier): completes, CDM takes the
-   token, still no write. Earlier
+   token, still no write. **14n (loop kernel) hangs: threads execute**;
+   CDM DEBUG_STATUS counts ~2.55 M/s while it runs. The store path is the
+   problem (data MMU context? store field?). Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
