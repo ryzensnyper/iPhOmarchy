@@ -9,7 +9,7 @@
 #   2. insmod at the lowest power state (must print "GFX firmware initialized");
 #   3. a null compute job (must be "0, stamp 1, fault 0");
 #   4. mode z: the MMU fault register must read 0;
-#   5. the known-good shader 14B (d2 move r0 = 1, Apple's if, loop: no
+#   5. shader 14B2 (32-bit d2 move r0 = 1, Apple's if, loop: no
 #      memory access) must complete. (14L6 was dropped: its one success
 #      didn't reproduce after a reload on 12-03.)
 # Prints "RECOVERED" and exits 0 only if every step passes; otherwise
@@ -39,9 +39,9 @@ sh /run/t/gpu-shader14.sh z > /run/t/recover-z.out 2>&1
 grep "dump z: mmu" /run/t/recover-z.out | cut -c15-200
 grep -q "dump z: mmu fault 0x0," /run/t/recover-z.out || fail "MMU fault register"
 
-sh /run/t/gpu-shader14.sh B > /run/t/recover-B.out 2>&1
+sh /run/t/gpu-shader14.sh B2 > /run/t/recover-B.out 2>&1
 grep "shader B job" /run/t/recover-B.out | cut -c15-200
-grep -q "shader B job [0-9]*: 0," /run/t/recover-B.out || fail "known-good shader 14B"
+grep -q "shader B job [0-9]*: 0," /run/t/recover-B.out || fail "shader 14B2"
 
 oops1=$(dmesg | grep -ciE 'oops|BUG:|SError|Unhandled|Internal error|crashed')
 [ "$oops1" = "$oops0" ] || fail "kernel errors during recovery"

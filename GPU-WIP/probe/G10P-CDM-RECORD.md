@@ -1280,3 +1280,21 @@ Proposed next boot, nothing expected to hang except where noted:
 completes), L5/Lb (marker stores to the code page / second page: where do
 they land?), L8/Lc (store, load back), X2 (data-page store). Then
 L5 L6 without -n, to check whether 14L6's one success repeats after 14L5.
+
+## Boot of 03:10: 14B hangs on a fresh boot
+
+`gpu-shader-seq.sh B`, first shader job after a fresh boot and a clean null
+job: **-110, no MMU fault**, CDM serv 1, debug `0x4dc030` (same as after the
+reload). So 14B's hang after the reload was **not** evidence that reload
+fails to reset the shader core: 14B hangs on a fresh boot too.
+
+14B moves r0 with the 16-bit form `d2 00` (bit 8 clear; `g10p-check.py`
+flags it). 14A, the job before it on 12-02, used 16-bit moves as well.
+Likeliest reading: the 16-bit move doesn't write r0l, and 14B's one pass
+came from whatever non-zero value r0 held then. The 32-bit `d2 01` form has
+worked (W2/Y2 load addresses).
+
+Built **14B2** (DEBUG `105daede2dd2`): 14B with `d2 01` (r0 = 1). Planned on
+this same boot (the GPU needs a reboot anyway): `gpu-recover.sh`, whose
+shader check is now 14B2. If it prints RECOVERED, the reload does reset the
+shader core and 32-bit moves work; if 14B2 hangs, one of the two is wrong.

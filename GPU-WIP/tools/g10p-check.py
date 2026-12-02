@@ -34,6 +34,8 @@ TESTS = {
     'L9':  ('g10p_code_window(k, G10P_CW_CHAIN, 0x1200000000ull)', 1, ''),
     'Lb':  ('g10p_code_window(k, G10P_CW_STORE, G10P_CODE_BASE + 0x4000)', 1, ''),
     'Lc':  ('g10p_code_window(k, G10P_CW_STORE_LOAD, G10P_CODE_BASE + 0x4000)', 1, ''),
+    'B':   ('({ u8 *q = g10p_mov_d2(k, 0, 1); wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '16-bit move'),
+    'B2':  ('({ u8 *q = g10p_mov_d2(k, 0, 1); wr16(k, 0, 0x01d2); wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '32-bit move'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
