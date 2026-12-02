@@ -931,3 +931,21 @@ Built (DEBUG): sweep pages **o8..of** (SLC-bypass pages at `0x254000`..
 `0x270000`) with PTE bit 4, 6, 7, 8, 9, 10 or 11, and all of them together,
 each taking the working store. Stores have never hung, so the whole sweep
 fits on one boot. Run: `gpu-shader-seq.sh o8 o9 oa ob oc od oe of`.
+
+**PTE sweep o8..of result (same boot, 35.2 → 35.3 °C, no errors, no hang):**
+all eight complete, and **none** of PTE bits 4, 6, 7, 8, 9, 10, 11, nor all
+of them together, makes the store visible to the host.
+
+Built next (DEBUG `3e6f11ba989d`): exact values instead of "non-zero". If
+the USC data path translated to the wrong physical page, loads would return
+non-zero junk and stores would land elsewhere in RAM, which looks exactly
+like what we've seen.
+
+- **14L:** load the word at `+0x3100` (= `0x203000`, the target's address)
+  into r0 (r1 = 0), then load through r0:r1 (the target, which the host sets
+  to `0x5a5a5a5a`), then the loop check. Completes only if the first load is
+  exact. A wrong value faults at that value, so the fault register reports it.
+- **14S:** store `0x203000` to the target, read it back, and load through it
+  the same way. Completes only if the GPU reads back exactly what it wrote.
+
+Each hangs only on failure. Order: 14L, then 14S.
