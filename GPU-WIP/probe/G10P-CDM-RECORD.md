@@ -839,3 +839,29 @@ Next (built, DEBUG `14o2`, same boot if allowed: no reboot needed): the `o0..o7`
 sweep (data page, `0x1300000000`, `0x8000200000`, coherent, coherent +
 uncached, plain, PTE bit 1 pages) with this store, to find the mapping
 that makes GPU writes visible to the host.
+
+## Where the store goes: a GPU-side cache (same boot, 2026-12-03)
+
+No reboot needed: the GPU stayed healthy through all of these (the phone
+slept once in between and the GPU worked after resume). 33.1–33.6 °C, no
+errors, no MMU fault in any of them.
+
+| test | change | completes | host sees the marker |
+|---|---|---|---|
+| o0..o7 | working store into the 8 sweep pages (data page, `0x1300000000`, `0x8000200000`, coherent, coherent + uncached, plain, PTE bit 1), stream with Apple's CDM barrier `0xc0000160` | all | **none** |
+| 14X6 / 14Xa | store, then `00de 0000 0040` / `…0080`, `0141 8000` | yes | no |
+| 14Xe | store, `wait` | yes | no |
+| **14R** | after 14X2, a new job loads the target; the host did **not** clear it, and RAM holds 0 | **yes** | (RAM: 0) |
+
+14R reads a non-zero value that is not in RAM: the stored marker lives on
+in a **GPU-side write-back cache across jobs**, and nothing we do writes it
+back. Not the CDM barrier, not Apple's kernel endings, not the page
+attributes we can set. Our CPU mapping of the data page is write-combined
+(reads go to RAM), so the host view isn't stale on the CPU side.
+
+Next (offline): how Apple gets GPU writes to memory: the firmware's
+end-of-job path (FinalizeCompute writes RGX `+0x18030 = 0xf` and polls
+`+0x18038`; is that the GPU L2 flush, and does it run for us?), other
+firmware flush ops in the microsequence (the kext's optional `0x1f`-type ops),
+and the kext's GPU PTE format (`updateGPUPageTable`), which may need a
+"write-through/uncached" attribute the Rogue bits don't express.
