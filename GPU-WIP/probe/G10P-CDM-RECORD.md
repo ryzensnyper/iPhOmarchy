@@ -1006,3 +1006,32 @@ Apple kernel where a load's destination is used as a base or compared with
 nothing else in between, and check its `wait` byte and the load's
 scoreboard bits; then a test that tells 1 and 2 apart without hanging
 (e.g. load, long dependent-free delay, then use).
+
+### 14L1 explained: my R encoding (offline, 2026-12-03)
+
+applegpu's G13 `device_load` layout (read only), checked against our proven
+load `05 01 04 05 00 c0 12 00`:
+
+| bits | field | ours | Apple `05 29 14 05 00 c4 32 00` |
+|---|---|---|---|
+| 0..6 | opcode `0x05` | ✓ | ✓ |
+| 7..9 (+48) | format | i32 | i32 |
+| **10..15 (+40..41)** | **R, in 16-bit halves**; bit 49 = 32-bit registers, then reg = R / 2 | 0 = r0 | **10 = r5** (r5, r6) |
+| 16..19 (+36..39) | A = 32-bit register of the 64-bit base; bit 27 = uniform | 4 = r4:r5 | 4 = r4:r5 |
+| 20..23 (+32..35, 56..63) | offset; bit 24 = immediate | 0 | **1** |
+| 30 | wait group | 0 | 0 |
+| 42..43 | offset shift | 0 | **1** |
+| 52..55 | mask | x | xy |
+
+So Apple's "chain" was `r5, r6 <- [r4:r5 + 8]`, then a load with base
+r10:r11: not a chain at all. And **14L1 had R = 12 = r6**: the pointer went
+to r6:r7, while the second load read **r12:r13, never written**. That's the
+uninitialised-register noise it faulted at (`0xb9b78efec0` vs `0xe9b78efec0`
+earlier). Nothing is wrong with `wait` or with loads writing R.
+
+Fixed (DEBUG `491033bb8479`): R = 24 (r12), shift 0. 14L1/14L2 as before.
+
+14L (r0 → base r0:r1) still faulted with r0's low word ≤ `0x3f` and r1's
+low byte noise, although a move set r1 = 0. Maybe r0/r1 can't be a base,
+or they're overwritten. Apple never uses them as a base; the fixed tests
+don't either.
