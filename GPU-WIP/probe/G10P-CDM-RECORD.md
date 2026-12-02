@@ -1373,3 +1373,15 @@ VA): they're either not executed, lost in a GPU cache that is never
 written back, or written to a mapped page we don't check.
 The reload is proven safe with no hang before it; recovery after a real
 hang is still untested.
+
+**Same boot, deliberate hang + recovery:** 14B2 hangs (-110, no fault, CDM
+debug `0x4dbf24`); recovery ctrl block still all 0 (a non-fault hang
+doesn't stop the firmware: its CDM watchdog is off). Then `gpu-recover.sh`:
+rmmod 0, firmware init, null job OK, fault register 0, **14b completes →
+RECOVERED**. 34.1 °C, no kernel errors.
+
+**A reload recovers a hung (loop) shader job without a reboot.** The
+"reload doesn't reset the USC" conclusion of 02:00 was wrong: its check
+(14B) hangs on any boot. Still to confirm: recovery after an MMU-fault hang
+(the no-fault mode now avoids those), and that real kernels (not only
+`stop`) run after a recovery.
