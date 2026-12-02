@@ -811,3 +811,31 @@ Built (DEBUG): the wide tests take a digit (bit 0 = bit 27 set, bit 1 =
 32-bit moves). With 32-bit moves every even register holds the address and
 every odd one 0, so every aligned pair holds it under either counting.
 Next boot: `gpu-shader-seq.sh W2 X2 Y2` (bit 27 clear, as Apple's loads).
+
+## First working load and store: 14W2 / 14Y2 (fresh boot, 2026-12-03)
+
+Run as `gpu-shader-seq.sh X2 X3 X0 X1 W2 Y2` (stores first, since they never
+hang). 34.1 → 34.5 °C, no errors, **no hang: all six completed**, no MMU fault.
+
+| test | kernel | result |
+|---|---|---|
+| 14X2/X3/X0/X1 | store (bit 27 clear/set; 32-bit/64-bit moves) to the data-page target | complete; host sees 0 |
+| **14W2** | even registers = `0x203100`, odd = 0 (32-bit `d2`); load, bit 27 clear; loop check | **completes: the load returned the non-zero word** |
+| **14Y2** | same registers = target; store marker (bit 27 clear); r0 = 0; load it back; loop check | **completes: the GPU reads back what it stored** |
+
+So:
+
+- **The load's A field counts 32-bit registers** (A = 4 is r4:r5), while
+  `d2`'s D counts 16-bit halves (`d2 09` = r2). Every earlier test put the
+  address in r2:r3, so the load (and store) read r4:r5: noise, hence the
+  faults at noise addresses.
+- **Bit 27 clear = register base**, as on G13 (14W1's other file was the
+  uniforms).
+- **Stores work, but the host doesn't see them**: the marker stays in a
+  GPU-side cache (or the CPU's view is stale). Same symptom as Orchard's A8X
+  firmware writes stuck in the SLC.
+
+Next (built, DEBUG `14o2`, same boot if allowed: no reboot needed): the `o0..o7`
+sweep (data page, `0x1300000000`, `0x8000200000`, coherent, coherent +
+uncached, plain, PTE bit 1 pages) with this store, to find the mapping
+that makes GPU writes visible to the host.
