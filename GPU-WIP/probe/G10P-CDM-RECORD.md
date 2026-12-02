@@ -1105,3 +1105,15 @@ written.
 Next boot, non-hanging first: the working store into the **code window**
 (host-visible to the fetch path), host reads it back; then a load from the
 code window of a known word.
+
+Built (DEBUG `eb49dc9c25c3`), next boot, in order:
+
+1. **14L5** (cannot hang): r4:r5 = code window `0x1100000800` (high word
+   `0x11` set by a move), store the marker, `wait`, stop. The host reads the
+   code page at `+0x800` and scans the page. **Seen = data-page mapping is
+   the problem**; not seen = GPU writes never reach host memory anywhere.
+2. **14L6** (hangs only on failure): the host writes a 64-bit pointer to
+   `+0x840` (= `0x5a5a5a5a`) at code `+0x800`; load it (i32 xy) into r2:r3,
+   16 waits, load through it, loop check. Completes = the GPU reads host
+   data exactly in the code window. A fault address near `0xc0ffee..` would
+   mean 14L5's store is still held GPU-side.
