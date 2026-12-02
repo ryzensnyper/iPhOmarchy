@@ -20,3 +20,15 @@ The kernelcache they read is `/tmp/opencode/d21ap-kernelcache.macho` (a copy of
 `/home/doug/a11-fw/kc/20H392__iPhone10,2/kernelcache.release.iPhone10,2_5`).
 The PMP firmware is `/home/doug/a11-fw/out/pmp-t8015.bin`; the AGX firmware is
 `/home/doug/Known Good State/firmware/GPU/g10p.img`.
+
+## g10p-check.py (DEBUG test kernels, offline)
+
+`python3 -I tools/g10p-check.py PATH/pvr_apple.c [L6 L7 ...]` compiles the
+driver's own kernel builders into a host harness, builds each test kernel,
+decodes it (d2 moves, G13-layout loads/stores, wait, Apple's if, jmp, stop)
+and flags undecoded instructions, registers read before any write, registers
+outside the temp allocation (16 halves per chunk), the VA each load/store
+uses (outside the code window = junk, 14L4/14L6), and stores with bit 26 set
+(none of Apple's 589 G10P stores has it). Run it before every device test.
+`storescan.py` / `chainscan.py` tabulate Apple's G10P stores and chained
+loads in the corpus (`ds-g10p`, kept outside git).

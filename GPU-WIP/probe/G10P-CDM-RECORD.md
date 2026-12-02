@@ -1181,3 +1181,23 @@ run). First use: by hand after a hang, read each step, then `-r`.
 Risk: the red screen of 11-29 came at the reboot after a hung null job, so
 a hung GPU can leave the display path odd. Recovery stops at the first
 failed check, and the reboot is then the same as it would have been.
+
+## Offline checks (2026-12-03)
+
+`tools/g10p-check.py` builds every test kernel from the driver's own
+builders and decodes it. All of tonight's kernels decode as intended; it
+also shows W2/14L wrote r8..r31, outside the one-chunk allocation (harmless
+so far). `tools/storescan.py`: **all 589 of Apple's G10P stores have bit 26
+clear**, so 14La (bit 26 set) contradicts every real A11 store and is
+dropped. What broke 14L8 is still open; one candidate: its store targeted
+the page the kernel itself is fetched from.
+
+Built (DEBUG `6d465557da8e`): **14Lb** = 14L5's store on the window's second
+page `0x1100004000` (no code there; cannot hang; host reads the word), and
+**14Lc** = 14L8 there.
+
+Next boot plan (also validates `gpu-recover.sh`):
+`gpu-shader-seq.sh L7 Lb L9`. L7 should complete (load chain, second
+page); Lb can't hang; L9 (outside the window) may hang. After a hang:
+`gpu-recover.sh` by hand. If nothing hung, run 14L8 (a known hang) on
+purpose to try the recovery once, then 14Lc.
