@@ -456,3 +456,19 @@ stop. **Completes**: the branches test the mask and a lane is active, so 14r
 stands and reading 1 is the likely one. **Hangs**: the `0xc0x0` jumps ignore
 the mask (or no lane is active), and no branch test so far says anything
 about lanes.
+
+## 14w result: branches test the mask; lanes are active (2026-12-02, fresh boot)
+
+**14w** (`20 c0 00 00 00 00` jmp_exec_none +0, stop) **completes** (job 0,
+stamp 2); 33.5 °C. So the `0xc0x0` branches do test the execution mask, and
+**14r stands: lanes are active**. 14u's hang lies with our `if_icmp`
+operands (r1l type bits, imm B) or with the move.
+
+Apple's kernels contain `52 00 00 00 00 00` (kernel 79; G13: `if_icmp r0l,
+ueq 0, 0`, keeps a lane only while r0l is 0) and many `d2 xx <imm32>`
+instructions (a possible second move form; not decoded). Built (DEBUG
+`81ca4666d583`):
+
+- **14x:** `0x62` r0 = 1, Apple's `52 00 00 00 00 00`, `jmp_exec_any +0`,
+  stop: **completes** if the move loaded r0;
+- **14y:** the same with r0 = 0: must **hang** (run last; it ends the boot).

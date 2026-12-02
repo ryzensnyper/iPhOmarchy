@@ -131,7 +131,8 @@ The DEBUG commits never go upstream.
    written. Suspect now: `0x62` isn't the A11's mov_imm (Apple uses a 4-byte
    `0x12` form): **14p/14q** ran, no write with either move. 14n may only
    show code runs, not active lanes: **14r** hung. **14u** (compare should
-   fail) hung too, so `0xc000` may ignore the mask: **14w** (jmp_exec_none) next. Earlier
+   fail) hung too; **14w** (jmp_exec_none) completed, so lanes are active and our
+   if_icmp is suspect. Next **14x/14y**: move test with Apple's own `52 00…` if. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
