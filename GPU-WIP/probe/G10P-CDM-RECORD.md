@@ -1057,3 +1057,26 @@ Built (DEBUG `0eb2a781666e`), order for the next boot:
 
 All three hang only on failure; each fault address shows what the base
 register held.
+
+**14L3 (fresh boot, 32.0 → 32.2 °C, no errors): hangs**, fault
+`0xb8f78efcc0`: r6:r7, inside the one-chunk allocation, also reads as never
+written. 14L1/14L2 not run. So allocation isn't the (only) cause.
+
+Three chained-load tests (r0, r12, r6) all saw the second load's base
+**unwritten**. Meanwhile 14W2's `if` sees r0 change after a load. **There's
+no control showing a load writes the loaded value**: 14W2 only shows r0l
+became non-zero. Apple's corpus never loads through a just-loaded pointer
+(pointers come in as uniforms), so there's nothing to copy.
+
+Built (DEBUG `b09ff189f29d`): **14L4**, one test, proven forms only:
+r2 = tag `0x08000000` (unmapped), r3 = 0, r4 = `0x203100`, r5 = 0; the
+proven `i32 x` load into **r2** (R = 4 halves) from r4:r5; **16 waits**; load
+through r2:r3; loop check.
+
+| outcome | meaning |
+|---|---|
+| completes | loads write R exactly; the earlier chains failed on ordering or the 64-bit form |
+| fault at `0x08000000` | r2 not written even after 16 waits: loads don't write R as G13 does (14W2's exit came from elsewhere) |
+| fault elsewhere | the load wrote r2 with that value (wrong data) |
+
+No other test goes on this boot (anything after a hang is lost).
