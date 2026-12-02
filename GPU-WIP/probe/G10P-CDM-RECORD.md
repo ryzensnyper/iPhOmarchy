@@ -755,3 +755,16 @@ boot, each expected to fault and hang:
 
 A noise address in both means the load's base doesn't come from the
 registers `d2` writes at all (for example a uniform, or another A field).
+
+**14T result (fresh boot): faults at noise again**, `0xbdb7cafec0` (read,
+level 2, requester `0x11`, context 0; 32.6 → 33.0 °C, no errors). None of
+the 16 tagged pairs fed the load. The four fault values so far
+(`b8b7cffe`, `e9b78efe`, `adb7cafc`, `bdb7cafe`, all `…c9801151`) share
+bytes from boot to boot with a few bits flipping: uninitialised SRAM. So
+the load reads a register file the `d2` moves don't write.
+
+Candidate: G13's At (bit 27, "A is a uniform") inverted on the A11. Ours
+and every Apple long load have bit 27 clear, and Metal passes buffer
+addresses in uniforms. Built (DEBUG): **14V** = 14T with bit 27 set. A
+tag in the fault address confirms it; noise again points to the A field
+or the load's base operand being elsewhere.
