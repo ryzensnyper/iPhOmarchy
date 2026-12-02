@@ -1565,3 +1565,13 @@ Built (`e27c0d68ea37`, `powervr-14Li.ko` sha `cf8202fce8a29770`):
    `gpu-shader-seq.sh -n -r Le Lf Lh Li Lj`. rmmod; unset.
    If firmware init or the null job fails with bit 3 cleared, that's an
    answer too: stop and reload without it.
+
+**Demoted (later on 12-03):** the RGX `0x12100../0x13100..` tables.
+- The kext's init-time P builder (kext `0x23a00..0x24400`, P = `[x19+0x270]`)
+  writes P+0x00..0x30, +0x638, +0x894..+0x95c, +0x9a4..+0x9e8, +0xdec..+0xe28
+  and +0x15e0. It never writes P+0x50..0xac or P+0x350..0x3ac.
+- The only source of those fields is the copy at kext `0x32250`. That copy is
+  inside the power/DVFS setup function (`0x31598..`, next to the percentage
+  tables `x*100/range`), and its source struct is the power configuration.
+- So they are most likely clock/power-controller tables. They are not a USC
+  write enable, and they rank below the SLC-bypass lead.
