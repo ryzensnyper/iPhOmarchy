@@ -1319,3 +1319,39 @@ Consequences:
 
 Next boot: null, 14b, then `-n L5 Lb X2` (stores, no loops, no faults)
 first; then `gpu-recover.sh` (reload + 14b) as a pure recovery test.
+
+## iOS GPU recovery, traced (offline, kext + firmware, 2026-12-03)
+
+Offline only, nothing tested on device yet. Offsets: kext `__TEXT_EXEC`, firmware Thumb.
+
+- **Handshake block = our `HEAP_MAP_CTRL`** (the kext's `this+0x1080` is
+  what it writes to INIT+0x20; confirmed that's where our layout puts
+  HEAP_MAP_CTRL). Fields: +0x10 u64 counter the firmware bumps per
+  recovery stop; +0x20 = 1 "firmware stopped"; +0x30 resume (firmware
+  waits on it, then clears it); +0x40 = 1 host-requested stop.
+- **`0x85<<48 | gen`** goes to endpoint 0x21 (as the 0x83 doorbell).
+  Firmware handler fw `0x1d894` acts only if gen == current +0x10, ignores
+  anything else; no reply message, the ack is +0x10 becoming gen + 1.
+  Firmware-detected hangs: type-4 event record + `0x0042…` on ep 0x20.
+- **Detection triggers:** (a) the MMU-fault interrupt (RGX+0x10a08 bit 16),
+  armed by default: our fault hangs probably left the firmware parked at
+  fw `0x592c`, waiting on +0x30 (unconfirmed); (b) the CDM progress
+  watchdog ("CDM Kill timeout"), threshold `T+0xbccc`: the kext sets
+  `T+0xbccc = 50`, `T+0xbcc8 = 10`, `T+0x24 = 10`; we leave 0 =
+  disabled, so non-fault hangs (14B) are never detected. "Progress
+  timeout" and the timestamp timeouts are kext-side checks that send 0x85.
+- **The reset:** no per-job kill, no RGX soft-reset write. iOS stalls the
+  MMU (`RGX+0x17028 |= 0x80000`), powers the core to Fender state 0, then
+  reprograms RGX (fw `0x8070`) and MMU roots (fw `0x19abe`) on power-up.
+  Our reload already goes through Fender 0: no missing reset step found.
+- **Hazard:** the firmware's Fender base is IO-table entry 0, which our
+  driver fills with host RAM. A firmware-run recovery would write
+  window+0x1000 (likely the firmware image) and poll RAM forever. **Never
+  set +0x30 = 1 with today's layout.**
+
+Plan, in order: (1) read the block after the next hang, before rmmod
+(DEBUG `dump` line "recovery ctrl", host RAM only); (2) set the kext's T
+defaults so the firmware detects non-fault hangs; (3) host-side reset: MMU
+stall, Fender 0, PMGR reset, fresh boot; (4) the full 0x85 sequence only
+once IO entry 0 points at real Fender (check Fender PA+0x110000 first; the
+11-06 boot had that setup).
