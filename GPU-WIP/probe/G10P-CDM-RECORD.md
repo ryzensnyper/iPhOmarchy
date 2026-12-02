@@ -984,3 +984,25 @@ base (`1a`), so it isn't a proven direct chain; only the xy form is copied.
 Each completes only if the pointer is exact. If it isn't, the fault address
 is the value r12:r13 really held (noise means the load didn't write r12).
 Order: 14L1, then 14L2. Needs a fresh boot (14L left the GPU stuck).
+
+**14L1 result (fresh boot, 33.6 → 33.9 °C, no errors): hangs**, fault at
+**`0xb9b78efec0`** (read, level 2, requester `0x11`); 14L2 not run; GPU
+stuck until reboot. That's the same register noise family as the earlier
+uninitialised-base faults (`0xe9b78efec0`, `0xb8b7cffec0`, `0xbdb7cafec0`):
+the second load's base r12:r13 still held its power-on contents.
+
+With 14L (r0 still 0) this makes two independent cases: **a loaded value
+never shows up as the next load's base**, whether the destination is r0 or
+r12 and whether the load is 32- or 64-bit. Either:
+
+1. `wait` (`38 00`) doesn't make the next instruction wait for the load
+   (the base is read before the data arrives), or
+2. loads don't write their R register at all, and 14W2's loop exit came from
+   something else (the `if` reading a different register, or the load's
+   own side effect).
+
+Offline next: re-read 14W2's kernel for what exactly made it exit; find an
+Apple kernel where a load's destination is used as a base or compared with
+nothing else in between, and check its `wait` byte and the load's
+scoreboard bits; then a test that tells 1 and 2 apart without hanging
+(e.g. load, long dependent-free delay, then use).
