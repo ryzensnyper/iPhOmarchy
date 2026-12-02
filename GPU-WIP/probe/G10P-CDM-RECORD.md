@@ -912,3 +912,22 @@ must reach the CPU through **how the page is mapped**: the GPU PTE format
 write-through/coherent attribute that the Rogue bits we write (our sweep's
 "coherent", "uncached", bit 1) don't express on the A11. Next offline: the
 kext's PTE construction.
+
+## PTE attribute sweep (built, offline, 2026-12-03)
+
+The kext builds PTEs through virtual calls (`AGXMemoryMap::updateGPUPageTable`),
+which static reading doesn't follow. The firmware's mapping routines
+(`0x18460`…) turned out to handle its register-dump ring, not PTEs. So the
+test goes straight at the page attributes.
+
+Rogue PTE layout, as our MMU code writes it: bit 0 valid, 1 read-only,
+2 coherent, 3 SLC bypass, **4 PM_SRC**, 5 entry pending, **6..11 VP_PAGE_LO**,
+12..39 address, 40.. VP_PAGE_HI, 62 PM protect. On a data page, bit 4 and
+bits 6..11 mean nothing to Rogue; on the A11 they're the likeliest place
+for a cache attribute. Bits from 12 up would move the physical address
+(writes into random RAM), and bit 5 could stall the MMU, so those stay out.
+
+Built (DEBUG): sweep pages **o8..of** (SLC-bypass pages at `0x254000`..
+`0x270000`) with PTE bit 4, 6, 7, 8, 9, 10 or 11, and all of them together,
+each taking the working store. Stores have never hung, so the whole sweep
+fits on one boot. Run: `gpu-shader-seq.sh o8 o9 oa ob oc od oe of`.
