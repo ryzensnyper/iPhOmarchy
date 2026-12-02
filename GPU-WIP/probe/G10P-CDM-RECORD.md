@@ -1355,3 +1355,21 @@ defaults so the firmware detects non-fault hangs; (3) host-side reset: MMU
 stall, Fender 0, PMGR reset, fresh boot; (4) the full 0x85 sequence only
 once IO entry 0 points at real Fender (check Fender PA+0x110000 first; the
 11-06 boot had that setup).
+
+## Boot of 03:50: no-fault stores, clean reload (no hangs)
+
+| step | result |
+|---|---|
+| null, 14b (stop only) | complete, stamp 2 |
+| recovery ctrl (INIT+0x20 block) | +0x10/+0x20/+0x30/+0x40 all 0 (no stop yet, as expected) |
+| `-n` 14L5 (store marker → 0x1100000800) | completes, no fault; word 0; **dummy page unchanged** |
+| `-n` 14Lb (store → 0x1100004000) | completes; word 0; dummy page unchanged |
+| `-n` 14X2 (data-page store) | completes; target 0; dummy page unchanged |
+| `gpu-recover.sh` (reload, null, fault reg, 14b) | **RECOVERED** (baseline: no hang before it) |
+
+33.7-33.8 °C, no kernel errors. Stores still land nowhere the host can see
+(neither the mapped target nor the dummy page that backs every unmapped
+VA): they're either not executed, lost in a GPU cache that is never
+written back, or written to a mapped page we don't check.
+The reload is proven safe with no hang before it; recovery after a real
+hang is still untested.
