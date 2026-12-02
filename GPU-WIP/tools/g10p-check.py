@@ -36,6 +36,9 @@ TESTS = {
     'Lc':  ('g10p_code_window(k, G10P_CW_STORE_LOAD, G10P_CODE_BASE + 0x4000)', 1, ''),
     'B':   ('({ u8 *q = g10p_mov_d2(k, 0, 1); wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '16-bit move'),
     'B2':  ('({ u8 *q = g10p_mov_d2(k, 0, 1); wr16(k, 0, 0x01d2); wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '32-bit move'),
+    'B3':  ('({ u8 *q = g10p_mov_d2(k, 0, 1); int j; wr16(k, 0, 0x01d2); for (j = 0; j < 8; j++, q += 2) wr16(q, 0, 0x0038); wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '32-bit move, 8 waits'),
+    'B4':  ('({ u8 *q = g10p_mov_d2(k, 0, 1); int j; wr16(k, 0, 0x01d2); for (j = 0; j < 8; j++) { q = g10p_mov_d2(q, 0, 0); wr16(q - 6, 0, 0x01d2 | 14 << 9); } wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '32-bit move, 8 filler moves'),
+    'Ld':  ('g10p_code_window(k, G10P_CW_STORE_WAIT, G10P_CODE_BASE + G10P_TARGET)', 1, 'store, 8 waits after moves'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 

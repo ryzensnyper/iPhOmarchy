@@ -1408,3 +1408,21 @@ RECOVERED**. 34.1 °C, no kernel errors.
 - **14W2 hung** here, where it once loaded correctly: also a move-set
   address + loop check; unexplained.
 - `gpu-shader-seq.sh` now re-enables the no-fault mode after a recovery.
+
+## Move-to-use delay tests (built, DEBUG, 2026-12-03)
+
+Hypothesis: a `d2` move's result isn't ready for the instruction right
+after it (an `if` exits after a load + wait, never right after a move;
+every store followed its moves directly). A cache flush was not built
+again: 14m (barrier token), 14Z (power-down) and the o8..of PTE sweep all
+tried that, and 14L8's own load didn't see the store, which a host-side
+cache can't explain.
+
+| test | kernel | completes if |
+|---|---|---|
+| 14B3 | `d2 01` r0 = 1, 8 × wait `38 00`, if, loop, stop | waits cover the move |
+| 14B4 | `d2 01` r0 = 1, 8 × `d2 1d` r7 = 0, if, loop, stop | plain delay covers it (waits may not track moves) |
+| 14Ld | 14L5 with 8 waits between the moves and the store | (can't hang) marker at the code page +0x800 = store lands |
+
+Run order: `gpu-shader-seq.sh -n -r Ld B3 B4` (Ld can't hang; B3/B4 hang
+only if the hypothesis is wrong, and -r recovers).
