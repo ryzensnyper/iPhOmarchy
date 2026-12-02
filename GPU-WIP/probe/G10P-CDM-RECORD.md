@@ -1605,3 +1605,27 @@ with no store to the code page since the reset.
 If the cache reading holds, the open question is what flushes or writes back
 the GPU cache to RAM: the end-of-job cache command, FinalizeCompute's 0xf vs
 0x17, the A8X-style RGX flush register, or the kick's cache-op fields.
+
+## 12-03 10:24 same boot: the control. GPU stores sit in a GPU cache
+
+Fresh load (PMGR reset), null job and 14b ok, then `-n -r Lk Li`:
+- **Lk first:** the code-page word is 0 in RAM and nothing stored to it since
+  the reset. It **did not complete** (-110), so the load honestly read 0.
+  gpu-recover: RECOVERED.
+- **Li:** **completed**; the host word stays 0x5a5a0000.
+
+**Conclusion:**
+- USC loads are honest.
+- USC stores work and the GPU reads them back, but they stay in a GPU-side
+  cache that never writes back to RAM.
+- The cached data survives across jobs while the module stays loaded
+  (phase 1: Lk after Le completed). A reload/reset drops it.
+- With or without SLC bypass, it's the same.
+
+**Next (offline):** find what writes the GPU cache back.
+- The end-of-job / FinalizeCompute cache command (`0xf` vs the power-down
+  path's `0x17`): which microsequence or kick field carries it, and what
+  we send.
+- Apple's compute-pass end: AGXMetalA11 endComputePass / kick flags
+  (cache flush / invalidate bits in the kick or the CDM record).
+- The RGX cache-maintenance registers the firmware touches (A8X: 0x3818).
