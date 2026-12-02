@@ -415,3 +415,22 @@ every result. Built (DEBUG `558654fed6dc`):
 Each hang needs a reboot: 14r first. If 14r completes (no active lane), the
 dispatch's thread setup is the problem: record words 2..7, the header,
 LoadShader bits.
+
+## 14r result: lanes are active (2026-12-02)
+
+**14r** (`jmp_exec_any +0` alone, then stop) **hangs** (-110, CDM
+DEBUG_STATUS counting, `0x4dbcef`); rmmod OK, no errors, 36.4 °C. `jmp_exec_any`
+loops only while a lane is active, so the dispatch does start threads with
+a live execution mask. The empty-mask theory is out; 14s isn't needed.
+
+So threads run, yet neither move form plus a store writes anything. Next,
+test the moves without a store (built, DEBUG `7fd8f7fe8e9b`):
+
+- **14u:** `0x62` moves r0 = 0, r1 = `0x2b`; `if_icmp r0l, ueq r1l, 0x2a`
+  (bytes `52 00 42 a0 02 00`, G13 layout); `jmp_exec_any +0`; stop. Must
+  **complete**: the compare turns lanes off. If it hangs, `if_icmp` isn't
+  doing what G13's does.
+- **14t:** the same with r1 = `0x2a`: **hangs** if the `0x62` move loaded r1.
+- **14v:** 14t with Apple's `0x12` moves.
+
+Each boot: 14u first, then one of 14t/14v (the hang ends the boot).
