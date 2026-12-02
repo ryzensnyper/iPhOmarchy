@@ -114,8 +114,8 @@ The DEBUG commits never go upstream.
    [probe/ORCHARD-LEADS-2026-12-02.md](probe/ORCHARD-LEADS-2026-12-02.md)).
    One fresh PongoOS boot: control null job, `z` (baseline dump), 14b, 14c,
    then **14g alone, last** (a hang leaves the GPU stuck until reboot;
-   `rmmod` works). The 0.4.2 desktop needs the omafox RAM workaround if the
-   desktop is wanted; the tests don't need it. See RUNBOOK §5.
+   `rmmod` works). Boot with `orchard run --no-build --busy-cpu` from DFU
+   (our kernel); PongoOS + pongoterm is the fallback. See RUNBOOK §5.
 2. Depending on the result:
    - 14f does **not** hang → LoadShader isn't decoded as assumed: re-read
      `ProgramVariantESLState` (`0x209e18214..0x209e182c0`) and
@@ -144,7 +144,8 @@ way; a desktop 5–10 %.
   (branch `pr/t8015-8plus-linear-fb` on the ryzensnyper fork); also carried on
   `gpu/t8015-g10p-v3` as `08d63bbdd713`, so test payloads have it. Tested on
   the D21 on 2026-12-01.
-- **Omarchy A 0.4.2 desktop doesn't start** (reinstalled 2026-12-01; the
+- **Fixed upstream (2026-12-02; the phone now runs the latest Omarchy A, updated
+  with the new installer, so no workaround is needed):** the 0.4.2 desktop didn't start (reinstalled 2026-12-01; the
   user is still `tablet`): `/usr/libexec/arch-ipad-first-theme` runs
   `omafox setup`, and omafox 1.1.0 fails with "Omarchy Quattro (version 4) or
   newer is required"; under `set -e` the login session exits before labwc,
