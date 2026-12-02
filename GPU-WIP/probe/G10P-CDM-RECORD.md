@@ -393,3 +393,25 @@ Built (DEBUG `5f83ab985a78`):
   word there means the store issues and the moves don't.
 
 Both also report the canary page. All targets are mapped: no hang expected.
+
+## 14p/14q results, and what 14n did not prove (2026-12-02)
+
+- **14p** (registers loaded with Apple's 4-byte `0x12` form, store into the
+  data page): completes, target 0, canary at VA 0 unchanged.
+- **14q** (14c's `0x62` kernel, `0xaa` page at GPU VA 0): completes, canary
+  unchanged.
+
+Neither move encoding produces a write. **Correction to 14n:** its loop
+chained `jmp_exec_any +0` and the ESL-form `0xc040` absolute jump. The
+latter is probably unconditional, so the hang shows that the kernel's code
+runs, **not that any lane is active**. With an empty execution mask, moves
+and stores are skipped and an unconditional jump still loops: that fits
+every result. Built (DEBUG `558654fed6dc`):
+
+- **14r:** `jmp_exec_any` to itself alone, then stop. A hang means a lane is
+  active (or the word isn't a branch, if it completes).
+- **14s:** the `0xc040` jump alone. A hang confirms it was 14n's loop.
+
+Each hang needs a reboot: 14r first. If 14r completes (no active lane), the
+dispatch's thread setup is the problem: record words 2..7, the header,
+LoadShader bits.
