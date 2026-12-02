@@ -114,3 +114,27 @@ Modes c, d and g also scan the whole shader page for the marker
   ending (`00de 0000 0040`, `0141 8000`, `0108`), the store's remaining
   fields against the corpus, and a kernel whose effect doesn't depend on a
   store, to show its earlier instructions run.
+
+## Results 14h-14j (2026-12-02, same boot, module reload)
+
+Apple's 91 G10P kernels nearly all end `0141 8000`, `0108`, mostly after
+`00de 0000 0080` (40) or `00de 0000 0040` (32).
+
+| run | ending | job | MMU fault | sched record | CDM SERV / DEBUG | marker |
+|---|---|---|---|---|---|---|
+| 14c | store, stop | completes | 0 | zero | 1 / 1 | no |
+| 14h | store, `0141 8000`, stop | completes | 0 | zero | 2 / 2 | no |
+| 14i | store, `00de 0000 0080`, `0141 8000`, stop | completes | 0 | zero | 3 / 3 | no |
+| 14j | as 14h, target unmapped | **completes** | 0 | zero | 1 / 2 (after a power cycle) | — |
+
+The ending doesn't change it: the store neither writes nor faults. CDM
+DEBUG_STATUS follows no clear rule (it didn't reset with SERV before 14j).
+
+Next (built, DEBUG `c7d29af469a3`): **14k**. The store's A field counts
+16-bit halves (r2:r3 = 4), but our `mov_imm` destinations were written as
+whole registers (2, 3). If they count halves too, the address never reached
+r2:r3, and the store went to address 0, which the kernel VM leaves unmapped
+(only userspace VMs get the zero page), so 14c and 14g looked alike. 14k
+writes the address into every candidate pair. Apple's corpus uses both even
+and odd `mov_imm` destinations (65 odd, 56 even) and an undecoded bit 9, so
+the encoding isn't settled offline.

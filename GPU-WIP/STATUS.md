@@ -116,7 +116,9 @@ The DEBUG commits never go upstream.
    MMU fault (+0x17040 = 0, +0x11108 = 0), firmware fault record zero, marker
    nowhere in the page. Fender control reads 0 on the A11 with the core up, so
    the dump's licence leaves that A9 condition out. The kernel runs; its
-   store does nothing. Next: the store's encoding or what has to follow it —
+   store does nothing. 14h-14j (Apple's endings, `0141 8000`) change
+   nothing; 14k (the address in every candidate register) is built. Earlier
+   plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
    visible, to show the instructions before it run at all.
