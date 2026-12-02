@@ -138,3 +138,28 @@ r2:r3, and the store went to address 0, which the kernel VM leaves unmapped
 writes the address into every candidate pair. Apple's corpus uses both even
 and odd `mov_imm` destinations (65 odd, 56 even) and an undecoded bit 9, so
 the encoding isn't settled offline.
+
+## Results 14k-14l (2026-12-02, same boot, module reload)
+
+| run | change | job | MMU fault | CDM SERV / DEBUG | marker |
+|---|---|---|---|---|---|
+| 14k | address also in r4, r5, r6; `0141 8000` | completes | 0 | 1 / 1 | no |
+| 14l | target in the driver's data page (GPU VA `0x203000`, outside the code window) | completes | 0 | 1 / 1 | not in the data page, not in the code page |
+
+Offline, reading applegpu's G13 field layout (read only, not run):
+
+- `mov_imm`'s destination already counts 16-bit halves (`62 09` = r2,
+  `62 0d` = r3), so the original kernel did put the address in r2:r3. 14k's
+  premise was wrong; it only added r4/r5/r6.
+- Our store `45 01 04 01 00 d0 12 00` decodes as `device_store i32, mask x,
+  r0 -> [r2:r3 + imm 0]`. Apple's G10P stores share its fixed bits
+  (`4509140100d01200` and similar); G13's "bit 26 = 1" isn't set in Apple's
+  G10P stores either. Apple's commonest stores take a uniform base (bit 27).
+
+So the instructions look right, the target window isn't the cause, and the
+CDM counts a launched kernel; yet no store lands or faults. What's left is
+whether any thread executes: thread count/exec mask in the record (`1,1,1`
+grid, `1,1,1` group), the temp-register chunk in LoadShader (bits 4..7 = 1)
+against the record's word-1 low bits (`4`), and LoadShader bits 36..37.
+Next offline: compare a real Apple trivial dispatch (record, ESL, kernel)
+from the `a11-ios-capture` path, rather than guessing more fields.

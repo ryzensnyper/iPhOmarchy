@@ -117,7 +117,10 @@ The DEBUG commits never go upstream.
    nowhere in the page. Fender control reads 0 on the A11 with the core up, so
    the dump's licence leaves that A9 condition out. The kernel runs; its
    store does nothing. 14h-14j (Apple's endings, `0141 8000`) change
-   nothing; 14k (the address in every candidate register) is built. Earlier
+   nothing; 14k (the address in more registers) and 14l (target in the
+   data page, outside the code window) don't land either. The instructions
+   decode right; next is whether any thread runs — compare a real iOS
+   trivial dispatch (a11-ios-capture) before guessing more fields. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
