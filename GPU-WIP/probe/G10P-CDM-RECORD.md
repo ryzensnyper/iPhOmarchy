@@ -472,3 +472,32 @@ instructions (a possible second move form; not decoded). Built (DEBUG
 - **14x:** `0x62` r0 = 1, Apple's `52 00 00 00 00 00`, `jmp_exec_any +0`,
   stop: **completes** if the move loaded r0;
 - **14y:** the same with r0 = 0: must **hang** (run last; it ends the boot).
+
+## 14x result (2026-12-02, same boot as 14w)
+
+**14x** (`62 01 01 00 00 00` r0 = 1, Apple's `52 00 00 00 00 00`,
+`00 c0 …` jmp_exec_any +0, stop) **hangs** (-110, CDM DEBUG_STATUS `0x4dbbcf`);
+14y not run; 34.8-35.0 °C, no errors. Under G13 rules the `if` should have
+turned every lane off (r0l = 1) and the job would complete.
+
+applegpu (read only) confirms our bytes are G13's `mov_imm r0, 0x1` (0x62,
+bit 8 = 32-bit destination, register in bits 9..14, 6 bytes with bit 15 = 0).
+G13's 16-bit move is `62 00 <imm16>` (4 bytes), so Apple's `12 00 01 00` is
+**not** G13's mov_imm: the A11 move encoding may differ from G13's.
+
+So far, with lanes active (14r, 14w):
+
+| what we assumed from G13 | evidence on the A11 |
+|---|---|
+| `0x62` mov_imm loads a register | no effect seen in any test (store, 14u, 14x) |
+| `0x52` if_icmp gates lanes on r0l | no effect seen (14u, 14x) |
+| `0x45` device_store writes | no write ever seen |
+| `0xc000` / `0xc020` branch on the mask | **works** (14r hangs, 14w completes) |
+
+Only the branches behave as G13's do. Either the A11 ALU/move encodings
+differ from G13's (Apple's own kernels use `0x12` 4-byte forms and many
+`d2 xx <imm32>` instructions we can't decode), or one shared cause (for
+example register allocation: the LoadShader temp-register count) makes
+every register write a no-op. Next offline: decode `0x12` and `0xd2` from
+Apple's kernels in context, and check the LoadShader/record register counts
+against Apple's.

@@ -132,7 +132,9 @@ The DEBUG commits never go upstream.
    `0x12` form): **14p/14q** ran, no write with either move. 14n may only
    show code runs, not active lanes: **14r** hung. **14u** (compare should
    fail) hung too; **14w** (jmp_exec_none) completed, so lanes are active and our
-   if_icmp is suspect. Next **14x/14y**: move test with Apple's own `52 00…` if. Earlier
+   if_icmp is suspect. **14x** (Apple's `52 00…` if, r0 = 1) hung too: only the
+   branches act like G13's. Suspect the move/ALU encoding or register
+   allocation (LoadShader temp count). Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
