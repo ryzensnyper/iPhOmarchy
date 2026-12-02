@@ -20,7 +20,8 @@ record; no shader has visibly run yet.**
 | Several jobs back to back; module reload, then another job | works (2026-11-30) |
 | CDM kernel record, as AGXMetalA11 writes it, fetched by the GPU | **works (14e, 2026-12-01)** |
 | ESL state program and LoadShader, kernel fetched | **works (14f, 2026-12-01)** |
-| Kernel store | **not proven**: the store-marker kernel completes but writes nothing (14c); 14g next |
+| Kernel launched by the CDM | **works**: USC CDM SERV counts each kernel (2026-12-02) |
+| Kernel store | **doesn't issue**: no write (14c, whole page scanned), no fault on an unmapped target (14g) |
 | Fragment/geometry (render) jobs | not started |
 | Mesa userspace | not started |
 
@@ -37,7 +38,7 @@ at the G10P code base `0x1100000000`; stream at data `+0x400`.
 | 14d | as 14c plus Apple's closing `00de 0000 0040` | completes, marker not written |
 | 14e | as 14b, record word 1 → `0x1108000000` (unmapped) | **job hangs (-110, stamp 0)** ⇒ the CDM reads the record and fetches the ESL |
 | 14f | as 14b, LoadShader → kernel at `0x1108000040` (unmapped) | **job hangs (-110, stamp 0)** ⇒ the USC decodes LoadShader and fetches the kernel (2026-12-01) |
-| 14g | as 14c, store target `0x1108000000` (unmapped) | **built, not run yet** |
+| 14g | as 14c, store target `0x1108000000` (unmapped) | **completes, no fault** (2026-12-02) ⇒ the store doesn't issue |
 
 A hang is the useful signal: the driver has no MMU-fault reporting on the A11
 yet, so a fault shows up only as a timed-out job. `rmmod` still works after
@@ -109,7 +110,17 @@ The DEBUG commits never go upstream.
 
 ## Next session: start here
 
-1. **Run z, 14c and 14g with the new fault/USC dump** (DEBUG `4ed70a4f5560`,
+0. **Done 2026-12-02** (`orchard run --no-build --busy-cpu` from DFU worked;
+   DEBUG `c70a79ba7dfa`, module `49be6671`): z all zero; 14b and 14c
+   complete with CDM SERV = 1, DEBUG_STATUS = 1; 14g completes, SERV = 2, no
+   MMU fault (+0x17040 = 0, +0x11108 = 0), firmware fault record zero, marker
+   nowhere in the page. Fender control reads 0 on the A11 with the core up, so
+   the dump's licence leaves that A9 condition out. The kernel runs; its
+   store does nothing. Next: the store's encoding or what has to follow it —
+   Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
+   only the first); then a kernel without the store that changes something
+   visible, to show the instructions before it run at all.
+1. (was) **Run z, 14c and 14g with the new fault/USC dump** (DEBUG `4ed70a4f5560`,
    payload built 2026-12-02; see
    [probe/ORCHARD-LEADS-2026-12-02.md](probe/ORCHARD-LEADS-2026-12-02.md)).
    One fresh PongoOS boot: control null job, `z` (baseline dump), 14b, 14c,

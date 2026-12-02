@@ -93,3 +93,24 @@ Modes c, d and g also scan the whole shader page for the marker
 | 14c | no fault, nothing differs | the store didn't issue, or sits in a cache: 14g decides |
 | 14g | hang, fault bits set | the store issues; then 14c's write goes to a cache or elsewhere |
 | 14g | completes | the store doesn't issue: encoding (bit 26, `wait` before `stop`) |
+
+## Results (2026-12-02, booted with `orchard run --no-build --busy-cpu`)
+
+| run | job | MMU fault +0x17040 | +0x11108 | sched record | CDM SERV | CDM DEBUG_STATUS | marker |
+|---|---|---|---|---|---|---|---|
+| z (idle, after a null job) | — | 0 | 0 | zero | 0 | 0 | — |
+| 14c | completes | 0 | 0 | zero | 1 | 1 | not in the page |
+| 14b (after a power cycle) | completes | 0 | 0 | zero | 1 | 1 | — |
+| 14g | **completes** | 0 | 0 | zero | **2** | 1 | not in the page |
+
+- Fender control reads 0 on the A11 with the core up (the driver reads
+  CORE_ID in that state after every power-on), so the dump's licence keeps
+  bit 29 clear, no request, state 1..max, and drops "control non-zero".
+- CDM SERV counts the kernels the compute pipe has run since the GPU powered
+  up (null jobs don't count; it resets with runtime PM). The kernel is
+  launched.
+- The store issues nothing: no write anywhere in the page, no fault with an
+  unmapped target, no firmware fault record. Next: Apple's full kernel
+  ending (`00de 0000 0040`, `0141 8000`, `0108`), the store's remaining
+  fields against the corpus, and a kernel whose effect doesn't depend on a
+  store, to show its earlier instructions run.
