@@ -966,3 +966,21 @@ So 14W2 ("r0l became non-zero") and this disagree on a detail. Settle
 offline first: Apple's corpus loads followed by a load whose base is the
 first one's destination (which `wait` form sits between them, and which
 registers), and Apple's writes of r1.
+
+### 14L1 / 14L2 (built, DEBUG `0ef2ba411772`)
+
+Apple's 64-bit loads (`14__agc.main`, others) always pair mask `xy`
+(`32 00`) with byte 5 = `c4`; 32-bit loads (`12 00`) have `c0`. A correction
+to the last note: Apple's load right after the pointer load uses a different
+base (`1a`), so it isn't a proven direct chain; only the xy form is copied.
+
+- **14L1:** load the 64-bit pointer at `+0x3100` (= `0x203000`, high word 0)
+  into **r12:r13** (`05 31 04 05 00 c4 32 00`; field bits 9..14 = 24 gives
+  r12 whether R counts halves from bit 9 or 32-bit registers from bit 10),
+  then `wait`, load through A = 12, then the loop check. No move touches r12.
+- **14L2:** store `0x203000` at the target (high word zeroed by the host),
+  read it back as a 64-bit pointer the same way, and load through it.
+
+Each completes only if the pointer is exact. If it isn't, the fault address
+is the value r12:r13 really held (noise means the load didn't write r12).
+Order: 14L1, then 14L2. Needs a fresh boot (14L left the GPU stuck).
