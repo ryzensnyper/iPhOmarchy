@@ -865,3 +865,25 @@ end-of-job path (FinalizeCompute writes RGX `+0x18030 = 0xf` and polls
 firmware flush ops in the microsequence (the kext's optional `0x1f`-type ops),
 and the kext's GPU PTE format (`updateGPUPageTable`), which may need a
 "write-through/uncached" attribute the Rogue bits don't express.
+
+## The cache command register (offline, 2026-12-03)
+
+RGX `+0x18030` takes cache/MMU commands, and the firmware polls bit 0 of
+`+0x18038` until each one finishes. The values it writes:
+
+| fw | value | where |
+|---|---|---|
+| `0xeeae` | `0xf` | FinalizeCompute (op 0x2a), after every compute job |
+| `0x455c`, `0xe676` | **`0x17`** | after a power-down-style sequence (RGX `+0x17020 = n << 3 \| 4` per unit, polled) |
+| `0x6776` | `ctx << 24 \| x << 16 \| 0x1c0` | per context |
+| `0x10916` | `x << 24 \| 0x3c0` | |
+| `0x161fe` | `ctx << 24 \| 0x280` | |
+
+`0x17` adds **bit 4** to FinalizeCompute's `0xf`, and it shows up only on the
+power-down paths. If bit 4 writes the GPU cache back to memory, a store
+reaches RAM only when the GPU powers off. That fits everything so far:
+14R ran in the same power-up as 14X2 (the job numbers kept counting), and
+the bits 6..9 commands look like per-context TLB invalidations.
+
+Test (DEBUG `14Z`, cannot hang): 14X2; mode `Z` (a host-only read of the
+target, no GPU access) right away; wait for the 1 s autosuspend; `Z` again.
