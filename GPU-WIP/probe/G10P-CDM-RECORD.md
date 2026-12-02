@@ -193,3 +193,61 @@ Control and 14b pass; **14f hangs (-110, stamp 0)**, no fault reported,
 `rmmod` OK, battery 29.4 → 29.8 °C. So the ESL program runs, LoadShader is
 decoded as laid out above, and the USC fetches the kernel from its address.
 What's left of 14c's failure is in the kernel itself or its store: 14g next.
+
+## Apple's own one-thread store kernel, and the CDM barrier (2026-12-02, offline)
+
+**`progress_marker_compute`** (`ds-g10p/00__agc.main`, "compute-progress-
+marker-driver-gen3") is AGXMetalA11's internal kernel that writes a progress
+byte, 14 bytes:
+
+```
+12 00 01 00                 h0 = 1 (A11 4-byte form; 0x12 is icmpsel on G13)
+45 00 00 09 00 f0 10 00     device_store i8, mask x, h0 -> [u0:u1 + 0]
+08 01                       stop
+```
+
+Its address comes from uniforms u0:u1, which the ESL loads from a buffer
+binding. `ComputeContext::issueProgressMarkerDispatch` (`0x209de81ac`):
+
+- allocates one byte in data pool 0x14, zeroes it, binds its GPU VA at
+  encoder `+0x33e0` (dirty bits `+0x3648 |= 1<<58`, `+0x3668 |= 1`);
+- if `+0x578 == 1`, writes **`0xc0000160`** into pool 0x17 before the dispatch;
+- calls `executeKernel(pool 0x17, grid {1,1,1}, tg {1,1,1})`, the same grid
+  as our tests;
+- if `+0x578 == 1`, writes `0xc0000160` again after it.
+
+`dispatchThreadgroups` also uses **pool 0x17**, so 0x17 is the compute
+encoder's ordinary CDM stream. (The note above, "only for the special pools
+0x17..0x19", is true but misleading.)
+
+**CDM barrier tokens** (single-token `AGXA11FamilyComputeContext` methods):
+
+| method | token |
+|---|---|
+| `dispatchInvalidateOnly` | `0xc0000020` |
+| `dispatchWaitFlush` | `0xc0000080` |
+| `dispatchFenceOnly` | `0xc0000100` |
+| `insertCompressedTextureReinterpretationFlush` | `0xc000017c` |
+| `ComputeService::executionBarrier`, `encodeBarrier` | **`0xc0000160`** = invalidate + bit 6 (flush, by elimination) + fence |
+
+Where `0xc0000160` is written:
+
+- `executeKernelInternal`: after every dispatch, when `+0x578 == 1`;
+- `memoryBarrierWithScope:`/`…WithResources:`: when `dispatchType == 1`;
+- `endComputePass`: right before the `0x80000000` terminator, when the encoder
+  tracked resources (`+0x3630/+0x3638` counts) and a state flag is 1;
+- also the progress marker, blits, indirect compute.
+
+`+0x578` is the first word of the encoder config; its meaning (serial or
+concurrent) isn't settled.
+
+**Our stream had no barrier at all.** If the store stays in a GPU cache that
+only a CDM flush writes back, the host never sees it. And if that cache is
+virtually tagged, an unmapped target wouldn't fault either (14g). Test
+**14m** (DEBUG `b9e09eeca41a`): 14c's kernel storing into the data page,
+stream = record, `0xc0000160`, `0x80000000`.
+
+Store encoding cross-check (corpus, long-form stores): in `agc.main`
+programs, register-base stores with bits 44..47 = `d` (ours) are the most
+common (8 of 22); the progress marker's `f` (uniform base) is unique. So our
+store's form is ordinary.

@@ -119,8 +119,11 @@ The DEBUG commits never go upstream.
    store does nothing. 14h-14j (Apple's endings, `0141 8000`) change
    nothing; 14k (the address in more registers) and 14l (target in the
    data page, outside the code window) don't land either. The instructions
-   decode right; next is whether any thread runs — compare a real iOS
-   trivial dispatch (a11-ios-capture) before guessing more fields. Earlier
+   decode right. Offline (probe/G10P-CDM-RECORD.md, last section): Apple's
+   own one-thread store kernel (progress_marker_compute) is dispatched with
+   grid 1x1x1 like ours, but Apple's streams carry the CDM barrier
+   `0xc0000160` (invalidate+flush+fence) after the dispatch / before the end;
+   ours had none. **14m** (store + barrier) is built, not run. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
