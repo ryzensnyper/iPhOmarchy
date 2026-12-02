@@ -1201,3 +1201,28 @@ Next boot plan (also validates `gpu-recover.sh`):
 page); Lb can't hang; L9 (outside the window) may hang. After a hang:
 `gpu-recover.sh` by hand. If nothing hung, run 14L8 (a known hang) on
 purpose to try the recovery once, then 14Lc.
+
+## Boot of 02:00: L7 hangs; reload is not a full recovery (2026-12-03)
+
+34.0 → 34.7 °C, no kernel errors.
+
+| step | result |
+|---|---|
+| **14L7** (14L6's chain on the window's second page `0x1100004000`) | **hangs**, read fault at junk `0xb9b78afcc0` |
+| recovery 1: rmmod, insmod, null job, mode z | rmmod 0; firmware initialized; null job `0, stamp 1, fault 0`; MMU fault register 0; CDM counter back to 1 |
+| recovery 1: 14L6 as the check | **hangs**, read fault at junk `0xbd97cefec0`: the code page also reads junk now |
+| recovery 2 (check changed to 14B, which touches no memory) | firmware, null job, fault register all fine |
+| recovery 2: 14B | **hangs, no fault**, CDM launched it, loop never exits (it completed on the 12-02 fresh boot) |
+
+1. **Reload is not a full recovery.** The firmware, the job path and the MMU
+   fault register come back, but the shader core doesn't: even 14B (move,
+   `if`, loop, no memory) never exits after a hang plus reload. Some USC
+   state (registers, the exec-mask stack, the core itself) survives the
+   PMGR pulse of `ps_gfx`, or the pulse doesn't reach the USC.
+   `gpu-recover.sh` rightly said `NOT RECOVERED`. Next lead: a Rogue-style
+   soft reset (RGX `SOFT_RESET`) or whatever iOS does after a GPU hang.
+2. **14L6's one success doesn't stand on its own.** It came straight after
+   14L5 (a store to the same word). On a fresh boot, 14L7 (same chain, other
+   page) faults at junk. So every USC load except that one has read junk, and
+   "loads work" is unproven again. Worth reproducing exactly: on a fresh
+   boot, 14B (sanity), then 14L5 then 14L6.
