@@ -887,3 +887,28 @@ the bits 6..9 commands look like per-context TLB invalidations.
 
 Test (DEBUG `14Z`, cannot hang): 14X2; mode `Z` (a host-only read of the
 target, no GPU access) right away; wait for the 1 s autosuspend; `Z` again.
+
+**14Z result (same boot, 36.0 °C, no errors, no hang):** 14X2, then `Z` with
+the GPU active: target 0. After 4 s `runtime_pm_status` says suspended, and
+`Z` again: **target still 0**. Powering the GPU off doesn't write the store
+back (or our suspend skips the firmware's flush path).
+
+More on `+0x18030` (offline, read only):
+
+- fw `0x16288` writes **`0x7ff`** (all command bits). It's called from
+  `0x8d24` (after a `0xb0bed0ff`/`0xdeadc0de` marker check: a crash/debug
+  path) and from `0x209f4`, which runs when `[0x32448]` (= `P+0x8a8`, a byte
+  Apple's kext zeroes) is non-zero and a counter is a multiple of it.
+- That counter (`0x5d53c`) counts calls of fw `0x1f4be`, the big state-dump
+  handler that also prints "USC Pipe State Overview". So that full flush is
+  part of the error/dump path, not the normal job flow.
+- The `0x17` writes (fw `0x455c`, `0xe676`) follow a register save into a
+  state block (RGX `+0x17200` and others), so they're context save/restore,
+  not runtime suspend.
+
+So Apple doesn't flush the GPU cache by command after each job. GPU writes
+must reach the CPU through **how the page is mapped**: the GPU PTE format
+(kext `updateGPUPageTable`), which may give CPU-shared buffers a
+write-through/coherent attribute that the Rogue bits we write (our sweep's
+"coherent", "uncached", bit 1) don't express on the A11. Next offline: the
+kext's PTE construction.
