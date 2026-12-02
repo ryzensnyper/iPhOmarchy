@@ -629,3 +629,24 @@ encoding itself is now the main suspect (as `0x62` was for moves).
 Next offline: compare our `45` bytes with Apple's register-base stores
 field by field, and look for a store whose effect we can see without
 memory (none yet).
+
+## Store census, and seeing memory through the GPU (offline, 2026-12-02)
+
+Our long store's fixed bits (S, u1, u3, g, u6, u4, u5, At, Ot, Rt) are
+**exactly those of Apple's second commonest long store** (190 in the
+corpus, e.g. `45 59 02 01 00 d8 f2 00`). Correction to 14J: a store is posted,
+so a faulting store may be dropped silently without stalling the thread
+(a fetch can't be): 14J's completion is weak evidence.
+
+Built (DEBUG `d7653d5f6554`): tests that read memory through the GPU, using
+Apple's `if` + loop, which works (14B):
+
+- **14K:** r0 = 0; load i32 r0 <- [data page + `0x3100`] (non-zero word),
+  `05 01 04 01 00 c0 12 00`; `wait` (`38 00`, as in Apple's constant programs);
+  if r0l == 0 loop. **Completes** = loads work.
+- **14M:** store the marker (r4) to the data-page target, load it back into
+  r0, same check. **Completes** = the store reached memory the GPU sees (then
+  only the host's view is missing: caches/flush). **Hangs** with 14K
+  completing = the store really doesn't happen.
+
+Both hang in the bad case: one boot each in the worst case; 14K first.
