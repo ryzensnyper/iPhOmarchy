@@ -257,3 +257,35 @@ store's form is ordinary.
 fault, no firmware fault record, data-page target still 0. The CDM accepts
 the barrier token (no hang), but the store still doesn't show. A missing
 flush isn't the whole story, or the store never executes.
+
+### Rebuilding Apple's progress-marker dispatch: how far offline gets (2026-12-02)
+
+- **Record:** by the header formula above, a kernel with ≤ 32 temps whose ESL
+  writes no shared registers gives word 0 = `3`, which is ours. (If the ESL
+  writes u0:u1, `R.u8[+0x58]` adds `0x10`.) Grid and threadgroup are
+  1x1x1 for the marker, as ours.
+- **How a buffer address reaches the kernel:**
+  `emitUscStateLoad<LdShdrTransformCompute>` (`0x209debaa8`) patches the ESL
+  copy per dispatch in two ways:
+  - `word += addr << 24` (a 40-bit address at bit 24 of an 8-byte word);
+  - six halfwords where +0 and +6 are kept from the template and
+    +2/+4/+8/+a take the address's four 16-bit parts. That is **two 6-byte
+    instructions with 32-bit immediates**, the shape of a `mov_imm` pair
+    loading a 64-bit register pair.
+- `ESLStateLoadEncoderGen1` itself only emits image, sampler and *indirect*
+  uniform loads. `addIndirectUniformDMA` (`0x209deb35c`) writes `0x02d2`,
+  `0x020e` (iadd) and `0x18`/`0x38`-based loads, per 32 uniforms. The
+  template for a **direct** buffer address (the `mov_imm` pair's headers)
+  isn't built there; it comes with the compiled program, so offline it
+  can't be copied byte for byte without the compiler's output.
+- Our kernel does the same thing itself (`mov_imm` r2, r3 from the
+  kernel), which Apple's register-base stores (`agc.main` 03 and others)
+  show is a legal way to address a store.
+
+**Conclusion:** our record, grid and store form match Apple's; the ESL
+differs only in having no address load, which our kernel replaces. Exact
+replication needs either an iOS capture or the compiler's ESL template.
+The open question is still whether any thread executes, and the
+cheapest decisive test is a kernel that never stops (branch to itself):
+a hang (job timeout) means threads run. It costs a reboot to recover the
+GPU.
