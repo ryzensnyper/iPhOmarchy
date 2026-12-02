@@ -368,3 +368,28 @@ eight pages, each differing in one property:
 | 7 | `0x250000` | 0 | bit 1 |
 
 All targets are mapped, so none should hang.
+
+## 14o result, and the mov_imm question (2026-12-02, fresh boot)
+
+**14o:** all eight targets complete (job 0, no fault) and none is written:
+data page, `0x1300000000` (region 3), `0x8000200000` (region 6), and pages with
+cache-coherent / no bits / bit 1 / bypass + bit 1. Each kernel carried its own
+address (checked in the printed bytes). So neither the VA region nor the PTE
+bits explain it.
+
+**The registers may never be loaded.** Our kernels set r0, r2 and r3 with G13's
+6-byte `0x62` mov_imm (`62 01 …`, `62 09 …`, `62 0d …`), but Apple's own
+one-thread store kernel sets h0 with a **4-byte `0x12` form** (`12 00 01 00`),
+and the ISA notes never settled which encoding is the A11's mov_imm (both
+`0x62` and the `0xc2`-byte family occur). If `0x62` isn't a move, the store
+went to address 0, which the kernel VM leaves unmapped, and the A11's MMU
+faults never show in what we read. That fits 14c-14o.
+
+Built (DEBUG `5f83ab985a78`):
+
+- **14p:** the six halves h0, h1 (marker) and h4..h7 (address) loaded with
+  `0x12` (`0x0012 | half << 9`, imm16), then the same store into the data page;
+- **14q:** 14c's `0x62` kernel with a page of `0xaa` at GPU VA 0. A changed
+  word there means the store issues and the moves don't.
+
+Both also report the canary page. All targets are mapped: no hang expected.

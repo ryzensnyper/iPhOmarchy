@@ -127,7 +127,9 @@ The DEBUG commits never go upstream.
    token, still no write. **14n (loop kernel) hangs: threads execute**;
    CDM DEBUG_STATUS counts ~2.55 M/s while it runs. The store path is the
    problem. The fault register has never shown anything, so writes may be
-   refused by the PTE bits or VA region: **14o** sweeps 8 targets (built). Earlier
+   refused by the PTE bits or VA region: **14o** swept 8 targets, none
+   written. Suspect now: `0x62` isn't the A11's mov_imm (Apple uses a 4-byte
+   `0x12` form): **14p/14q** built. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
