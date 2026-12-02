@@ -327,3 +327,44 @@ unmapped address (14g). That points at the data path rather than the kernel:
 Next (offline): compare the compute command we submit with the kext's, for
 VM/context and data-master fields; then a store with Apple's progress-marker
 bits (`f0`, i8) as a cheap cross-check.
+
+## After 14n: the data path (offline, 2026-12-02)
+
+**The fault register proves nothing.** RGX `+0x17040`/`+0x11108` have read 0
+in every dump, including during and after the fetch hangs. So 14g's "no
+fault on an unmapped store" doesn't show that the store never issued. Reads
+through our page tables work (stream, ESL, kernel fetch); writes may not.
+
+**Compute command vs the kext's:**
+
+- RGX `+0x14020` = `cmd+0x68` = the userspace command's `+0x58`, which
+  AGXMetalA11's `ContextSwitcherGen2::setupComputeCommand` (`0x209dad3f8`)
+  fills with a 0x50-byte, 16-aligned buffer from pool 10 (a CDM context
+  save/resume area, by its owner's name). We pass 0.
+- Per-unit RGX `+0x118d0` = `(base + i*stride) | flags<<1 | 1` from job
+  `+0x4a0..+0x4ac` (kext `0x43594`); the kext writes 0 when the stride is 0,
+  so it's optional (per-pipe scratch, probably).
+- RGX `+0x10200` = context ID `<< 8`; we use 0 (context 0 = our VM).
+
+**Kext GPU VA regions** (`0x4b3a8..0x4b588`): addresses are sorted into
+regions 0..12. Region 0 < `0x1100000000` (our data page); 1 the code window
+`0x11xxxxxxxx`; 2 `0x12..`; 3 up to `0x14ffc00000` (P+0x00 + P+0x08); 4 `0x14..`;
+5 `0x15..0x18..`; 6..12 at `0x80xxxxxxxx`. Regions 1, 2 and 5 get special
+handling (`tst 1<<region, 0x26`). The PTE bits themselves are built
+through virtual calls (`updateGPUPageTable`), not traced yet.
+
+**14o (built, DEBUG `c4da6e733c33`):** stores with the CDM barrier into
+eight pages, each differing in one property:
+
+| o# | VA | region | PTE bits |
+|---|---|---|---|
+| 0 | `0x203000` (data page) | 0 | SLC bypass |
+| 1 | `0x1300000000` | 3 | bypass |
+| 2 | `0x8000200000` | 6 | bypass |
+| 3 | `0x240000` | 0 | cache-coherent |
+| 4 | `0x244000` | 0 | coherent + bypass |
+| 5 | `0x248000` | 0 | none |
+| 6 | `0x24c000` | 0 | bypass + bit 1 |
+| 7 | `0x250000` | 0 | bit 1 |
+
+All targets are mapped, so none should hang.
