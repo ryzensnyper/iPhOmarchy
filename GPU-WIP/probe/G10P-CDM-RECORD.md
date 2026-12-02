@@ -1139,3 +1139,23 @@ second page at `0x1100004000`), 14L9 (on a page at `0x1200000000`).
 **14L8 oopsed on the host** before any job (my bug: the code page's map was
 used before the page is created lazily); rmmod then hung, so the boot ended.
 Fixed (DEBUG, next boot): `gpu-shader-seq.sh L8 L7 L9`.
+
+**14L8 (fresh boot, 33.3 → 33.5 °C, no errors): hangs**, fault (read)
+at noise `0xfdf78efec0`; host word still `0x5a5a5a5a`; L7/L9 not run. The
+kernel was exactly: moves (r4:r5 = `0x1100000800`), our store, 9 waits,
+the load from r4:r5 that **14L6 did successfully with the same moves**. So
+the store is what goes wrong.
+
+Our store `45 01 04 01 00 d0 12 00` has **bit 26 = 0**. applegpu's G13
+`device_store` requires bit 26 = 1 (like every load). Apple's G10P stores in
+the corpus also have 0, so it may mean something on the A11, but every
+store result fits "the base isn't r4:r5":
+
+- 14L5: the job stopped right after the store, which never landed anywhere;
+- 14L8: with waits after it, the store issued and faulted at a noise
+  address (a partial write's line fill would read: read = 1).
+
+Built (DEBUG `6d8d3f369fb7`): **14La**: r0 = marker, store with bit 26
+set to the code window (host wrote 0), 9 waits, r0 = 0, load back, loop
+check. Completes only if the store landed where the load reads. Next boot:
+`gpu-shader-seq.sh L7 La L9` (L7 likely completes; L9 likeliest to hang).
