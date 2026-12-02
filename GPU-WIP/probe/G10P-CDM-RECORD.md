@@ -1117,3 +1117,25 @@ Built (DEBUG `eb49dc9c25c3`), next boot, in order:
    16 waits, load through it, loop check. Completes = the GPU reads host
    data exactly in the code window. A fault address near `0xc0ffee..` would
    mean 14L5's store is still held GPU-side.
+
+## 14L5/14L6: first exact load (fresh boot, 33.6 °C, no errors, no hang)
+
+| test | result |
+|---|---|
+| 14L5: store marker into the code window (`0x1100000800`), wait, stop | completes; **host sees no marker** anywhere in the code page |
+| **14L6**: load a host-written 64-bit pointer from the code window (i32 xy into r2:r3), 16 waits, load through it, loop check | **completes**: the GPU read the host's pointer exactly and loaded through it |
+
+So loads, the R/A fields, `wait` and the xy form all work. 14L6 read the
+host's pointer, not 14L5's marker: **the store didn't land even GPU-side**.
+The data page (`0x200000`) and the code window are mapped with the same
+flags in the same context, and the CDM reads its stream from the data page
+fine. Only the USC's data accesses there return junk. The VA itself must be
+what matters (a USC data window?). 14Y2/14R ("reads back its own store")
+were junk reads, so **no store has been shown to work**.
+
+Built for the same boot: 14L8 (store 0 over host `0x5a5a5a5a` in the code
+window, load back: completes if the store didn't land), 14L7 (14L6 on a
+second page at `0x1100004000`), 14L9 (on a page at `0x1200000000`).
+**14L8 oopsed on the host** before any job (my bug: the code page's map was
+used before the page is created lazily); rmmod then hung, so the boot ended.
+Fixed (DEBUG, next boot): `gpu-shader-seq.sh L8 L7 L9`.
