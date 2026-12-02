@@ -768,3 +768,28 @@ and every Apple long load have bit 27 clear, and Metal passes buffer
 addresses in uniforms. Built (DEBUG): **14V** = 14T with bit 27 set. A
 tag in the fault address confirms it; noise again points to the A field
 or the load's base operand being elsewhere.
+
+## Fewer reboots: tests that hang only on failure (offline, 2026-12-02)
+
+Apple's small kernels, read raw (not run): the compute kernel
+`14__agc.main` loads with bit 27 clear and A = 4 (`05 29 14 05 00 c4 32 00`),
+and nothing before it writes register 4 except a 4-byte `c2` move of the
+value 2: not an address. That fits "bit 27 clear = uniform base". The
+vertex kernel `02__agc.passthrough_vertex` loads with bit 27 set, A = 0
+and a register offset written by an `iadd` (D = 4), which fits G13's
+meaning (uniform base + register index). So the corpus doesn't settle it.
+
+Built (DEBUG `ba16fcbb36f8`): register pairs 1..15 all hold a mapped
+address, r0 = 0, so a test fails only by hanging and a pass leaves the GPU
+usable:
+
+| test | kernel | completes |
+|---|---|---|
+| **14W1** | load (bit 27 set) of the non-zero word at `+0x3100`, `wait`, 14K's loop check | the load used our registers: bit 27 set = register base on the A11 |
+| **14X** | store (bit 27 set) of the marker to the data-page target, stop | always; the host looks for the marker |
+| **14Y** | 14X, then a load back (bit 27 set), loop check | the store reached memory |
+| **14W0** | as 14W1 with bit 27 clear (expected to hang: last) | — |
+
+`device/gpu-shader-seq.sh W1 X Y` runs them in order, stops at the first
+job that doesn't complete or at 37.0 °C. If 14W1 hangs, its fault address
+(noise or `0x203100`) still tells which side bit 27 is on, and 14V is next.
