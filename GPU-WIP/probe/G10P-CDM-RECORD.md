@@ -1035,3 +1035,25 @@ Fixed (DEBUG `491033bb8479`): R = 24 (r12), shift 0. 14L1/14L2 as before.
 low byte noise, although a move set r1 = 0. Maybe r0/r1 can't be a base,
 or they're overwritten. Apple never uses them as a base; the fixed tests
 don't either.
+
+**14L1 with R fixed (fresh boot, 32.5 → 32.9 °C, no errors): hangs again**,
+fault `0xf8b7cffcc0`: still the never-written-register pattern
+(`0xb8b7cffec0` earlier). 14L2 not run; GPU stuck until reboot.
+
+Likely cause: **register allocation**. LoadShader bits 4..7 (and the record's
+word-1 granule, `4` = one) allocate temp registers in chunks of 16, and the
+kext computes them from `2 * regs - 1`: **halves**. One chunk is 16 halves =
+**r0..r7**. Every test that worked used r0..r5; r12 is outside the
+allocation, so the load's write to it is lost and a read gives noise.
+
+Built (DEBUG `0eb2a781666e`), order for the next boot:
+
+1. **14L3:** the 64-bit pointer into **r6:r7** (R = 12, A = 6), one chunk,
+   then load through it. Completes if loads write their R register and
+   `wait` orders the next load.
+2. **14L1:** r12:r13 with **two chunks** (LoadShader `0x20`, record `| 8`).
+   Completes if the allocation was the cause.
+3. **14L2:** as 14L1, with the GPU's own store as the pointer.
+
+All three hang only on failure; each fault address shows what the base
+register held.
