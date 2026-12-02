@@ -111,6 +111,16 @@ page. Every mode then prints three `g10p dump` lines (fault record, fault
 registers, USC status); mode `z` prints only those, for a baseline. See
 probe/ORCHARD-LEADS-2026-12-02.md for what each field means.
 
+**Recovering a hung GPU without a reboot (2026-12-03, not yet tried on the
+device).** Every `insmod` boots the firmware through a PMGR reset of the GFX
+power domain, and `rmmod` works after a hang, so a reload should give a clean
+GPU. `device/gpu-recover.sh` does it and proves it: `rmmod`, `insmod`, a null
+job (`0, stamp 1, fault 0`), mode `z` (MMU fault register 0), then the
+known-good 14L6. It prints `RECOVERED` only if all pass; otherwise reboot.
+`gpu-shader-seq.sh -r` uses it after a hang and goes on (at most 2 per run).
+First time: run without `-r`, then `gpu-recover.sh` by hand and read every
+step; use `-r` only once a manual recovery has passed.
+
 ### Reading the result
 
 | output | meaning |
