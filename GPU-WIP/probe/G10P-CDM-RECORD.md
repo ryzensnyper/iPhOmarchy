@@ -670,3 +670,30 @@ accesses are translated (another MMU context or page-table root for the
 USC data path, e.g. the compute command's context ID at RGX `+0x10200` or
 the `+0x14020` context buffer we pass as 0), or a data-path enable the
 firmware/kext sets per job.
+
+## Per-job fields, and whether a load returns (offline, 2026-12-02)
+
+What StartCompute (fw `0xed3a`) loads from the job, against the kext:
+
+- RGX `+0x10200` = `cmd[+0x10] << 8 | SKU[+0x1c] & 0x3f`. The firmware's
+  fault handler (fw `0x4f20`) matches bits 8..12 against the faulting
+  context, so `cmd+0x10` is the MMU context (0 = our VM, whose root is the
+  one at T+0x914c). `SKU+0x1c` is the context state's `+4` word (kext
+  `0x43408`: `[[job+0x248]+4]`, and `job+0x248` is the context-state slot,
+  kext `0x160ec`), which the kext takes from a ring of hardware context
+  slots (kext `0x16e28..0x16e8c`); the first context gets 0, so our 0 is a
+  valid value. Not the cause, probably.
+- `+0x14020` = the user's `+0x58` (a CDM save/resume area); a kernel
+  launches without it.
+- Per-pipe `+0x118d0` = `(base + i*stride) | size << 1 | 1`, or 0 when the
+  stride is 0 (kext `0x43594`): optional, probably scratch.
+
+So nothing in the per-job registers looks like a data-path enable. 14K
+can't tell a load that never returns from one that returns the wrong
+value. Built (DEBUG `413e764d2f0b`), for one fresh boot, in this order:
+
+| test | kernel | completes | hangs |
+|---|---|---|---|
+| **14P** | r2:r3 = mapped word, load, stop | control | the load itself blocks the end |
+| **14N** | as 14P, then `wait` (`38 00`), stop | the load returns: 14K's value is wrong (zero, or another register) | the load never returns: the data path is blocked, or `38 00` waits on something else |
+| **14Q** | as 14N, unmapped address (last) | a faulting load returns quietly | loads reach the MMU and stall on a fault |
