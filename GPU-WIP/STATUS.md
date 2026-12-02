@@ -139,7 +139,8 @@ The DEBUG commits never go upstream.
    `0x62`: **14B confirmed it** (first working register write); **14A**'s
    store with 0xd2 moves still writes nothing, nor with Apple's endings
    (**14C-14E**), but those `d2` moves were 16-bit. **14H/14I** (32/64-bit
-   moves) and **14F/14G** (uniform-base store, ESL uniform load) built. Earlier
+   moves) and **14F/14G** (uniform-base store, ESL uniform load): all complete,
+   no write. 14g/14j/14o used broken moves: repeat them with `d2 01/09/0d`. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something

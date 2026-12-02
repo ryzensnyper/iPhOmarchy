@@ -607,3 +607,12 @@ Built (DEBUG `14ee57395034`; no hang expected, all targets mapped):
 
 The ESL's uniform load is the one untested instruction: if it's wrong, 14F
 could hang, so it runs after 14H/14I.
+
+**14H/14I/14F/14G results (same boot):** all four complete (stamps 2-5, no
+fault), data-page target 0, VA-0 canary unchanged; 36.4-36.5 °C, no errors.
+So the store lands neither with whole 32/64-bit register addresses nor with
+a uniform base loaded by the ESL (if that load works: it didn't hang, and
+the job completed). Every earlier store test except these used moves that
+didn't load a full address, so **14g/14j (unmapped target) and the 14o PTE /
+VA-region sweep are void** and worth repeating with `d2 01/09/0d` moves: an
+unmapped target that hangs would at last show that the store issues.
