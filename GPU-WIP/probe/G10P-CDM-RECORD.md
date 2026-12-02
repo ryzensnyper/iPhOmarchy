@@ -1298,3 +1298,24 @@ Built **14B2** (DEBUG `105daede2dd2`): 14B with `d2 01` (r0 = 1). Planned on
 this same boot (the GPU needs a reboot anyway): `gpu-recover.sh`, whose
 shader check is now 14B2. If it prints RECOVERED, the reload does reset the
 shader core and 32-bit moves work; if 14B2 hangs, one of the two is wrong.
+
+**Result (same boot, 03:20):** after rmmod/insmod, null job OK, MMU fault
+register 0, then **14B2 hangs** (-110, no fault, CDM debug `0x4dc1e6`;
+kernel bytes `d2 01 01 00 00 00 52 … 00 c0 … 08 01` as built).
+
+So **no move + `if` + loop test has a reliable pass**: 14B (16-bit) hangs on a fresh
+boot, 14B2 (32-bit) hangs after a reload, 14x (0x62) hung. The `if`/loop
+part is suspect, not just the move: e.g. if `52 00 00 00 00 00` compares
+r0l with a register (r0l == r0l, always true), the lanes never turn off.
+14B's single pass (12-02) stays unexplained.
+
+Consequences:
+- The reload question is still open; it was tested with a broken check.
+  `gpu-recover.sh` now checks with **14b** (kernel = `stop` only), which
+  has passed on every boot it ran.
+- Loop checks ("hang only on failure") can't be trusted until an `if`
+  form is shown to exit; prefer the no-fault address space and host-side
+  readback over loops.
+
+Next boot: null, 14b, then `-n L5 Lb X2` (stores, no loops, no faults)
+first; then `gpu-recover.sh` (reload + 14b) as a pure recovery test.
