@@ -949,3 +949,20 @@ like what we've seen.
   the same way. Completes only if the GPU reads back exactly what it wrote.
 
 Each hangs only on failure. Order: 14L, then 14S.
+
+**14L result (same boot, 35.1 → 35.4 °C, no errors): hangs**, fault at
+**`0xf900000000`** (read, level 2, requester `0x11`, context 0); 14S not run;
+the GPU is stuck until reboot. The second load (base A = 0, meant to be
+r0:r1) used **low word 0** and **a noise high byte**:
+
+- r0 was still 0 (our `d2 01` before the first load), not `0x203000`.
+  Either `wait` (`38 00`) doesn't hold a later load's address operand until
+  the earlier load returns (14W2's `if` may interlock by itself), or the
+  first load's result went somewhere other than r0.
+- r1 wasn't the 0 that `d2 05` (D = 2) should have written. Either D = 2
+  isn't r1, or A = 0 doesn't mean r0:r1.
+
+So 14W2 ("r0l became non-zero") and this disagree on a detail. Settle
+offline first: Apple's corpus loads followed by a load whose base is the
+first one's destination (which `wait` form sits between them, and which
+registers), and Apple's writes of r1.
