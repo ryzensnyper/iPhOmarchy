@@ -615,4 +615,5 @@ a uniform base loaded by the ESL (if that load works: it didn't hang, and
 the job completed). Every earlier store test except these used moves that
 didn't load a full address, so **14g/14j (unmapped target) and the 14o PTE /
 VA-region sweep are void** and worth repeating with `d2 01/09/0d` moves: an
-unmapped target that hangs would at last show that the store issues.
+unmapped target that hangs would at last show that the store issues. Built
+(DEBUG `531c3d8f3a55`): **14J** (unmapped, last) and mode `o<n>` with `d2` moves.
