@@ -1484,3 +1484,51 @@ corpus can show. What's left is the launch: something in the job (CDM
 record header bits Apple sets from `R.u8[+0x0]`/`R[+0x54]`, the
 firmware's compute command, or a context/data-master setting) that lets
 the USC write memory at all. Loads work, so it's write-specific.
+
+## Offline RE after 14Le/14Lf (2026-12-03, ~05:00-06:00)
+
+**Ruled out (read from code):**
+- **Record header bits 9..11** = `(R.u8[0] + 3) / 4`, where `R.u8[0]` is the
+  highest sampler index of the ESL's indirect sampler DMAs
+  (`addIndirectSamplerStateDMA`, AGXMetalA11 `0x209deb330`); `R[+0x54]`
+  feeds the temp count. Neither concerns memory writes.
+- **LoadShader bits 36..37** = program `+0x348 >> 6` (64-byte units, cap 3):
+  per-thread memory size, not a store enable.
+- **Per-job registers** (firmware StartCompute `0xed3a`, re-read):
+  `+0x10200` context, `+0x14020` = the 0x50-byte CDM context-switch buffer
+  (`ContextSwitcherGen2::setupComputeCommand`), `+0x14000` stream,
+  per-unit `+0x118d0` = USC spill buffers (`allocateUSCSpillBuffer` fills
+  the user record there). Nothing write-specific.
+- **The kext's static VA region table** (`__TEXT 0x1e58`, 12 × {base, size,
+  shift, 0}; used by its allocator setup at kext `0x48df4`): the third field
+  (`0x10/0x14/0x18`) is an allocation granule, not a permission.
+
+**Open (read, not resolved):** the firmware's power-up programs RGX
+`+0x12000 = +0x13000 = 0x100`, then `+0x12100 + 8i = P[+0x50 + 8i]` and
+`+0x13100 + 8i = P[+0x350 + 8i]` for 12 entries (fw `0x81e0..0x8396`). The
+kext fills those P fields from its device object (`+0x3ae0..`, `+0x3e00..`,
+kext `0x322a4..0x323b4`), written indirectly. **We leave all of them 0.**
+Twelve entries = the kext's twelve VA regions: if these are per-region
+attributes, zero could be what lets reads through and drops writes.
+
+**Re-read:** 14L8 (12-03 04:10) doesn't show the GPU missing its own store:
+its data move (r0) had no gap, so the store may have written a stale
+non-zero r0 that the load then read back (loop exits either way). A
+write-back GPU cache that never reaches RAM (as on the A8X, OrchardLinux/gpu
+run 65) is open again. FinalizeCompute's cache command is `0xf`; only the
+power-down paths add bit 4 (`0x17`).
+Corollary: the host rewrites the code page every test; stale GPU-cached
+lines of it could explain the "junk" loads and 14L6's on/off success.
+
+**Built for the next boot (DEBUG, module `powervr-14Li.ko`, `2d5e7eb578cb`):**
+
+| test | can hang? | completes / shows |
+|---|---|---|
+| 14Lg | without -n | under -n: the dummy page catches USC loads (control) |
+| 14Lh | no | dummy +0x800 = marker: stores reach memory (unmapped VA) |
+| 14Li | yes (recover) | completes = the GPU sees its own store (code page); host word shows RAM |
+| 14Lj | yes (recover) | the same on the data page |
+| 14Le then 14Lk | Lk yes | Lk completes = a later job still sees Le's marker |
+| o1..of | no | PTE/region sweep, now with the gap + Apple-ending store |
+
+Also: the driver now scans the whole data page for the marker.

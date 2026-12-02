@@ -41,6 +41,11 @@ TESTS = {
     'Ld':  ('g10p_code_window(k, G10P_CW_STORE_WAIT, G10P_CODE_BASE + G10P_TARGET)', 1, 'store, 8 waits after moves'),
     'Le':  ('g10p_code_window(k, G10P_CW_STORE_END, G10P_CODE_BASE + G10P_TARGET)', 1, 'gap + Apple ending'),
     'Lf':  ('g10p_code_window(k, G10P_CW_STORE_END, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET)', 1, 'gap + Apple ending, data page'),
+    'Lg':  ('g10p_code_window(k, G10P_CW_LOAD_CHECK, G10P_CODE_BASE + G10P_UNMAPPED + G10P_TARGET)', 1, 'unmapped load check (-n control)'),
+    'Lh':  ('g10p_code_window(k, G10P_CW_STORE_END, G10P_CODE_BASE + G10P_UNMAPPED + G10P_TARGET)', 1, 'unmapped store (-n: dummy +0x800)'),
+    'Li':  ('g10p_code_window(k, G10P_CW_STORE_SEE, G10P_CODE_BASE + G10P_TARGET)', 1, 'GPU sees own store? (code page)'),
+    'Lj':  ('g10p_code_window(k, G10P_CW_STORE_SEE, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET)', 1, 'GPU sees own store? (data page)'),
+    'Lk':  ('g10p_code_window(k, G10P_CW_LOAD_CHECK, G10P_CODE_BASE + G10P_TARGET)', 1, 'load check after Le'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
