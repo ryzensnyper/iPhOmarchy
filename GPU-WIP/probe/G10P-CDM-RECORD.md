@@ -548,3 +548,22 @@ The framing of this section used a small framer over
 `kb/A11-GPU-G10P-LENGTHS.json` (6 bytes by default, 2 for `0x0108`/`0x0008`,
 per-word A11-only lengths); `tools/g10p_lengths.py` itself imports
 applegpu and wasn't run.
+
+## 14A/14B results: the first register write that works (2026-12-02, fresh boot)
+
+| test | kernel | result |
+|---|---|---|
+| **14B** | `d2 00 01 00 00 00` (r0 = 1), `52 00 00 00 00 00`, `00 c0 …` loop, stop | **completes** (job 0, stamp 3): the move loaded r0 and the `if` turned the lanes off |
+| **14A** | `0xd2` moves (r0 = marker; D = 2, 3, 4, 6 = data-page address), our store, stop | completes; data-page target 0, VA-0 canary unchanged |
+
+32.8-32.9 °C, no errors, GPU not hung.
+
+**Confirmed: `0xd2` is the A11's 32-bit move, and `0x52` (bit 7 clear) is
+G13's `if_icmp`.** 14x failed because of the `0x62` move, not the `if`.
+Every earlier store test loaded its registers with `0x62`, so those results
+say nothing about the store.
+
+With registers loaded correctly, the store still writes nothing at either
+target. Open: the `0xd2` D unit (registers or halves: 14A covered both for
+the address, r0 is D = 0 either way), and the store itself (`0x45` may
+differ on the A11 as `0x62` did; Apple's stores take uniform bases).
