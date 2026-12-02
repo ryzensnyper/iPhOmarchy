@@ -580,3 +580,30 @@ endings don't make the register-base store land either. Next offline: the
 uniform path (load u0:u1 in the ESL with the uniform-DMA encoding from
 `addIndirectUniformDMA`, then a uniform-base store like Apple's), and the
 store bits against Apple's register-base stores.
+
+## Move width, and a uniform-base store (offline, 2026-12-02)
+
+By G13's destination rule (bits 7..8 = Dt: bit 8 = 32-bit, bit 8 with an
+odd D = 64-bit), **14A-14E's `d2` moves (bit 8 clear) wrote 16-bit halves
+only**, so the store address was never whole. Apple uses the 64-bit form:
+`d2 0b de 02 00 00` (r2:r3 = `0x2de`). 14B worked because it only needed
+r0l. The 32-bit forms are our old `0x62` bytes with `d2`: `d2 01` (r0),
+`d2 09` (r2), `d2 0d` (r3).
+
+The uniform load in `addIndirectUniformDMA` (offset 0, 8 bytes):
+`0x18 (0x38 from u128) | 3 | u << 9 | count << 21 | reg << 27`, plus bit 6
+(from the register argument's bit 16) and bit 7 (5th argument). With an
+offset the code first emits `0x02d2 + imm32` and an `iadd` (`0x020e`, D = 1:
+r0:r1), then the load with reg 0, so **reg 0 = the address in r0:r1**.
+
+Built (DEBUG `14ee57395034`; no hang expected, all targets mapped):
+
+| test | moves | store base | notes |
+|---|---|---|---|
+| **14H** | `d2 01` r0, `d2 09` r2, `d2 0d` r3 (32-bit) | r2:r3 | ends `41 01 00 80`, stop |
+| **14I** | `d2 01` r0, `d2 0b` r2:r3 (64-bit) | r2:r3 | same ending |
+| **14F** | ESL: `d2 01`/`d2 05` r0:r1 = pointer, uniform load 4 from [r0:r1] to u0; kernel: `d2 01` r0 | **u0:u1** (`45 01 00 09 00 d0 12 00`) | Apple's way |
+| **14G** | as 14F | u0:u1 | record header `0x13` |
+
+The ESL's uniform load is the one untested instruction: if it's wrong, 14F
+could hang, so it runs after 14H/14I.
