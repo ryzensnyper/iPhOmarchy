@@ -100,14 +100,22 @@ The DEBUG commits never go upstream.
 - **Completion IRQ:** the driver polls the stamp; every job goes through a
   runtime-PM resume (`RTKit: Initializing`), and the job sequence restarts at
   1 after each firmware boot (by design).
-- **MMU-fault reporting on the A11:** missing; a fault looks like a timeout.
+- **MMU-fault reporting on the A11:** missing in the driver; the firmware's
+  own fault registers (RGX `+0x17040`, `+0x11108`) and its fault record in
+  X+0xf0 are now known and dumped after each shader test (2026-12-02).
+- **SLC:** on the A8X, GPU writes without the page-table SLC-bypass bit were
+  invisible to the host until an SLC flush. Our shader page has the Rogue
+  bypass bit (PTE bit 3); its meaning on the A11 is unknown.
 
 ## Next session: start here
 
-1. **Run 14g** (14f hung on 2026-12-01: LoadShader works). Module from
-   fff42f5cc2fd, already in the payload built on 2026-12-01. One fresh
-   PongoOS boot: control null job, 14b, then **14g alone** (a hang leaves
-   the GPU stuck until reboot; `rmmod` works). See RUNBOOK §5.
+1. **Run z, 14c and 14g with the new fault/USC dump** (DEBUG `4ed70a4f5560`,
+   payload built 2026-12-02; see
+   [probe/ORCHARD-LEADS-2026-12-02.md](probe/ORCHARD-LEADS-2026-12-02.md)).
+   One fresh PongoOS boot: control null job, `z` (baseline dump), 14b, 14c,
+   then **14g alone, last** (a hang leaves the GPU stuck until reboot;
+   `rmmod` works). The 0.4.2 desktop needs the omafox RAM workaround if the
+   desktop is wanted; the tests don't need it. See RUNBOOK §5.
 2. Depending on the result:
    - 14f does **not** hang → LoadShader isn't decoded as assumed: re-read
      `ProgramVariantESLState` (`0x209e18214..0x209e182c0`) and

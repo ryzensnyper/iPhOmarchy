@@ -106,7 +106,10 @@ job, run each mode once. Modes **e, f and g point at unmapped memory on
 purpose and hang the GPU**: run only one of them per boot, last, then `rmmod`
 (it works after a hang) and reboot for the next one. Modes c, d and g print
 the kernel bytes and the target word: `target 0xc0ffee14` means the shader
-stored its marker.
+stored its marker, and `marker at page +0x…` that it landed elsewhere in the
+page. Every mode then prints three `g10p dump` lines (fault record, fault
+registers, USC status); mode `z` prints only those, for a baseline. See
+probe/ORCHARD-LEADS-2026-12-02.md for what each field means.
 
 ### Reading the result
 
