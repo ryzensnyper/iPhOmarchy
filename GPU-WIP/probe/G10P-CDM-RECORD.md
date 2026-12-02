@@ -697,3 +697,28 @@ value. Built (DEBUG `413e764d2f0b`), for one fresh boot, in this order:
 | **14P** | r2:r3 = mapped word, load, stop | control | the load itself blocks the end |
 | **14N** | as 14P, then `wait` (`38 00`), stop | the load returns: 14K's value is wrong (zero, or another register) | the load never returns: the data path is blocked, or `38 00` waits on something else |
 | **14Q** | as 14N, unmapped address (last) | a faulting load returns quietly | loads reach the MMU and stall on a fault |
+
+**14P result (fresh boot): the control hangs** (-110, CDM DEBUG_STATUS
+`0x4dc02e`; 33.0 → 33.5 °C, no errors; 14N/14Q not run). Load, then stop,
+from the mapped word: the job never completes. And **the load faults**:
+RGX `+0x17040` = `0xadb7cafcc9801151` (bit 0 = MMU fault, requester
+`0x11`, context field bits 16..20 = 0 = our context), and the firmware's
+fault record in the scheduler page says so (`+0x2c = 1`, class `+0x30 = 2`:
+the fault's context matched RGX `+0x10200`, the running compute job).
+
+**Correction: both 14K runs faulted the same way**, which I had missed:
+`0xe9b78efec9801151` and `0xb8b7cffec9801151`. "The fault registers have
+never been non-zero" was true only up to 14J. The low 32 bits are the same
+every time; the high bits change from run to run with a common pattern
+(`..b7..fe`/`..fc`), which looks like power-on noise. If the address
+sits in the high bits (G13-like `(v >> 30) << 6` gives `0xadb7cafcc0`,
+`0xe9b78efec0`, `0xb8b7cffec0`), **the load's address comes from registers
+we never wrote**, not from r2:r3 = `0x203100`. Then the moves don't reach
+the registers the load reads (the `d2` destination or the load's A field is
+counted differently than G13), and the stores, using the same registers,
+went to garbage addresses (posted, so no stall).
+
+Next (offline): decode `+0x17040` for certain (kext vtable `+0x740` fills
+the BIF fault record; firmware requester table at fw `0x2fb10`), then a
+load from a chosen unmapped address, to check that the fault address
+follows it.
