@@ -1080,3 +1080,28 @@ through r2:r3; loop check.
 | fault elsewhere | the load wrote r2 with that value (wrong data) |
 
 No other test goes on this boot (anything after a hang is lost).
+
+**14L4 (same boot after a parser fix, 33.6 → 33.8 °C, no errors): hangs**,
+fault `0xb9b7cefcc0`. **Neither the tag (`0x08000000`, what our move put in
+r2) nor `0x203000`** (what the host wrote at `+0x3100`): the same "noise"
+family as every chained test, and the high word isn't the 0 our move put in
+r3 either.
+
+A reading that fits every result so far, including 14W2/14Y2/14R and the
+store that the host never sees:
+
+> **the GPU's data accesses to the data page don't reach the RAM the CPU
+> maps there.** The GPU reads junk from that page (non-zero: 14W2 passes),
+> reads back what it stored itself (14Y2, 14R), and the host never sees its
+> writes. The `i32 x` load may also write a register pair (r2:r3 = 8 bytes of
+> junk here; 14L's r0:r1 the same).
+
+The "noise" pattern (`..b7 8e/cf/ce fe/fc c0`) would then be that other
+memory's contents, not register power-on values; earlier conclusions that
+relied on "noise = unwritten register" need rechecking. The instruction
+fetch (code window `0x1100000000`) does see host writes: our kernels run as
+written.
+
+Next boot, non-hanging first: the working store into the **code window**
+(host-visible to the fetch path), host reads it back; then a load from the
+code window of a known word.
