@@ -1629,3 +1629,37 @@ Fresh load (PMGR reset), null job and 14b ok, then `-n -r Lk Li`:
 - Apple's compute-pass end: AGXMetalA11 endComputePass / kick flags
   (cache flush / invalidate bits in the kick or the CDM record).
 - The RGX cache-maintenance registers the firmware touches (A8X: 0x3818).
+
+## Orchard upstream check (2026-12-03 ~10:40)
+
+OrchardLinux/gpu `cad1e28`, OrchardLinux/linux `main` (drm/agx A12 driver).
+
+- **A10 (G9P), a10/COMPUTE.md** ("How iPadOS ends a compute pass",
+  "Resolved: the type-3 blocks close the race"):
+  - Results reach memory only after FinalizeCompute, whose `RGX+0x1720 = 0x13`
+    step is the GPU cache flush. Groups that finish after Finalize stay in
+    the cache. A later job's Finalize sometimes rescues them.
+  - Fix: iPadOS's `encodeBarrier` tail: empty barrier kernel (K0 = 2, K1|2),
+    type-3 DOUTC block (K1|4), fenced empty kernel (K0 = 3, K1|4), type-3
+    block (K1|4), then terminate. Result: 400/400 jobs.
+  - Unlike ours, A10 stores reach RAM at some point. Ours never do, even
+    after many later jobs (Le, then Lk/Li/Lj/o-sweep). So on A11 either
+    FinalizeCompute's `+0x18030 = 0xf` doesn't run for our jobs, or it
+    doesn't write the USC data cache back.
+- **A9 (G5P):**
+  - `RGX+0x688` is a 3-bit self-clearing flush/invalidate request (7 at boot,
+    4 at compute finish).
+  - `RGX+0x1720 = global | 3 | unit` (bits 1:0 op, bits 4:2 unit,
+    0x10 = compute), busy flag `0x1728` bit 0.
+  - A11 firmware has neither as a flush: one init-time write of 1 to
+    `+0x1720`, no RGX `+0x688`. A11 uses `+0x18030`/`+0x18038`.
+- **A12 (G11P), drm/agx `agx_vm.c`:** PTE = `pa | valid | (ro ? bit 1 : 0)`,
+  no cache bits. Same as the G10P kext form. The kick/run message's
+  `+0x14 = 1` ("flush") matches our `WORK_FLAG = 1`.
+- **A11 iPhone X** (gpu `bb95270d0`): identity and power-up only.
+
+**Offline next:**
+1. Find the condition around FinalizeCompute's `+0x18030 = 0xf` (fw `0xeeae`).
+   A10's Finalize skipped its CDM stop when a microsequence argument flag
+   was set. Does our microsequence (SKU 0x29/0x101/0x2a) take the flush path?
+2. Find whether `0xf`'s bits cover the USC/compute unit (A9: `0x10` = compute).
