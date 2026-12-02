@@ -617,3 +617,15 @@ didn't load a full address, so **14g/14j (unmapped target) and the 14o PTE /
 VA-region sweep are void** and worth repeating with `d2 01/09/0d` moves: an
 unmapped target that hangs would at last show that the store issues. Built
 (DEBUG `531c3d8f3a55`): **14J** (unmapped, last) and mode `o<n>` with `d2` moves.
+
+**14o (d2 moves) and 14J results (same boot):** o0-o7 all complete, no
+target written (data page, `0x1300000000`, `0x8000200000`, coherent / no bits /
+bit 1 pages). **14J (store to unmapped memory) completes** (stamp 4, no
+fault). Battery 37.2 °C (near the stop line). So with a whole address the
+store neither writes any mapped page nor hangs on an unmapped one, while
+an unmapped *fetch* (14e/14f) hangs. Either the A11 drops a faulting store
+silently, or `45 …` as we encode it doesn't reach memory at all: the store
+encoding itself is now the main suspect (as `0x62` was for moves).
+Next offline: compare our `45` bytes with Apple's register-base stores
+field by field, and look for a store whose effect we can see without
+memory (none yet).
