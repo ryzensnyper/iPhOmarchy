@@ -658,3 +658,15 @@ have bit 26 set** (`05 51 14 05 10 c0 12 00` 168x, `05 11 40 0c …`
 146x, …); ours had it clear. Apple's stores all have bit 26 clear, like ours.
 `38 00` (2-byte `wait`) follows a long load 246 times. Rebuilt with bit 26
 set (DEBUG `6556105aada3`): 14K/14M need a fresh boot.
+
+**14K with bit 26 (fresh boot): hangs again** (-110, CDM DEBUG_STATUS
+`0x4dbeed`; 31.5 °C, no errors; 14M not run). Kernel: `d2 01 00…` r0 = 0,
+`d2 09 00 31 20 00` r2 = `0x203100`, `d2 0d 00…` r3 = 0, `05 01 04 05 00 c0 12 00`
+load, `38 00`, Apple's if, loop, stop. So a load with Apple's fixed bits from
+a mapped, non-zero word leaves r0l at 0 (or doesn't complete). Together
+with the stores: **the shader's data accesses don't reach memory in either
+direction, while instruction and ESL fetches do.** Suspects: how data
+accesses are translated (another MMU context or page-table root for the
+USC data path, e.g. the compute command's context ID at RGX `+0x10200` or
+the `+0x14020` context buffer we pass as 0), or a data-path enable the
+firmware/kext sets per job.
