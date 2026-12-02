@@ -1256,3 +1256,27 @@ pointing at one dummy page (shared dummy PD and PT), can't fault: junk loads
 read the dummy page's pattern and junk stores land in it, where the host
 can see them. Tests would still hang on an infinite loop, so loop checks
 need designing around it (a dummy pattern that's non-zero).
+
+## No-fault address space (built, DEBUG `d2b5774a00df`)
+
+`powervr g10p_nofault=1` (module parameter, writable at runtime;
+`gpu-shader-seq.sh -n` sets it for a run): for each shader test, every
+PC/PD/PT entry of the kernel VM that maps nothing points at one shared dummy
+PD → PT → 16 KiB page, filled with `0xd00dd00d`. Junk loads read that
+(non-zero low half, so a loop check exits) and junk stores land in it; after
+the job the driver prints the changed words of the dummy page (offset =
+the store's VA & 0x3fff) and clears exactly the entries it filled. Only raw
+tables change (`pvr_mmu_debug_nofault()`), never the mirror tables or
+their refcounts; the dummy page is never freed, so a GPU still touching it
+after a hang can't hit freed memory.
+
+What it buys: a fault-hang becomes a completed job, and a store with a
+junk address becomes visible (its low 14 address bits and its data).
+Infinite-loop hangs remain.
+
+Proposed next boot, nothing expected to hang except where noted:
+`gpu-shader-seq.sh B` (sanity, fresh boot), then
+`gpu-shader-seq.sh -n L4 L5 Lb L8 Lc X2`: L4 (junk chained load; now
+completes), L5/Lb (marker stores to the code page / second page: where do
+they land?), L8/Lc (store, load back), X2 (data-page store). Then
+L5 L6 without -n, to check whether 14L6's one success repeats after 14L5.
