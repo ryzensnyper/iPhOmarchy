@@ -722,3 +722,36 @@ Next (offline): decode `+0x17040` for certain (kext vtable `+0x740` fills
 the BIF fault record; firmware requester table at fw `0x2fb10`), then a
 load from a chosen unmapped address, to check that the fault address
 follows it.
+
+## The fault register, decoded (offline, 2026-12-02)
+
+The kext reads RGX `+0x17040` in one function (kext `0x41e48`, the source
+of its "BIF%d page fault" report):
+
+| bits | field |
+|---|---|
+| 0 | fault valid |
+| 1..3 | reason (table; 3 = `pm_protect`) |
+| 4 | is_read |
+| 5..6 | level |
+| 8..15 | requester (<= `0x3e`, named from a table) |
+| 16..20 | MMU context (it then selects it at `+0x17030` and reads that root from `+0x17038`) |
+| 24..63 | address: `(v >> 24) & 0xffffffffc0` (40-bit VA, 64-byte granule) |
+
+So 14K and 14P: **a read fault at level 2, reason 0, requester `0x11`,
+context 0, address `0xadb7cafcc0` / `0xe9b78efec0` / `0xb8b7cffec0`**, a
+different noise address each boot, never our `0x203100`. The load took its
+address from registers our moves never wrote.
+
+Built (DEBUG `6356d061826e`; the dump now prints these fields): one per
+boot, each expected to fault and hang:
+
+- **14T:** 64-bit moves (`d2`, Dt = 3, odd D = 4k + 1, pair k by G13's
+  counting) of `0x40000000 | (k + 1) << 20` into pairs k = 0..15; the 14P
+  load (A = 4); stop. A fault address `0x4kk00000` names the pair.
+- **14U:** 32-bit moves (even D = 0..62) of `0x40000000 | D << 20 | D << 12`;
+  same load. The low word names the D that fed it (and the high byte the
+  next one).
+
+A noise address in both means the load's base doesn't come from the
+registers `d2` writes at all (for example a uniform, or another A field).
