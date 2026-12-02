@@ -9,10 +9,9 @@
 #   2. insmod at the lowest power state (must print "GFX firmware initialized");
 #   3. a null compute job (must be "0, stamp 1, fault 0");
 #   4. mode z: the MMU fault register must read 0;
-#   5. shader 14b (a kernel that is only stop; it has passed on every boot.
-#      14B/14B2, move + if + loop, hang even on a fresh boot: no
-#      memory access) must complete. (14L6 was dropped: its one success
-#      didn't reproduce after a reload on 12-03.)
+#   5. shader 14b (a kernel that is only stop; it has passed on every
+#      boot) must complete. 14L6, 14B and 14B2 were dropped as checks:
+#      the move + if + loop tests hang even on a fresh boot (12-03).
 # Prints "RECOVERED" and exits 0 only if every step passes; otherwise
 # "NOT RECOVERED: <step>" and exits 1: then reboot as before.
 # The watchdog stays armed throughout; arm it before the first load.
