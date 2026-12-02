@@ -793,3 +793,21 @@ usable:
 `device/gpu-shader-seq.sh W1 X Y` runs them in order, stops at the first
 job that doesn't complete or at 37.0 °C. If 14W1 hangs, its fault address
 (noise or `0x203100`) still tells which side bit 27 is on, and 14V is next.
+
+**14W1 result (fresh boot): hangs**, fault at `0xd22070fa00` (read, level 2,
+requester `0x11`, context 0; 32.5 → 32.8 °C, no errors; 14X/14Y not run).
+Noise again, but **a different pattern** from every bit-27-clear fault
+(`..b7..fe..`): bit 27 switches between two register files, and neither held
+our values.
+
+Caveat, found on rereading: 14T and 14W1 wrote registers only with the
+64-bit, odd-D `d2` form, which was never shown to write a whole pair. The
+clean evidence is 14K/14P (32-bit `d2 09`/`d2 0d` into r2/r3, the form of
+the proven `d2 01`). In Apple's `14__agc.main` an 8-byte `iadd` writes D = 8
+(r4, counting halves) right before a load with A = 4: if the load's A counts
+32-bit registers, A = 4 is r4:r5, which no test of ours set.
+
+Built (DEBUG): the wide tests take a digit (bit 0 = bit 27 set, bit 1 =
+32-bit moves). With 32-bit moves every even register holds the address and
+every odd one 0, so every aligned pair holds it under either counting.
+Next boot: `gpu-shader-seq.sh W2 X2 Y2` (bit 27 clear, as Apple's loads).
