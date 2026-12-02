@@ -1159,3 +1159,25 @@ Built (DEBUG `6d8d3f369fb7`): **14La**: r0 = marker, store with bit 26
 set to the code window (host wrote 0), 9 waits, r0 = 0, load back, loop
 check. Completes only if the store landed where the load reads. Next boot:
 `gpu-shader-seq.sh L7 La L9` (L7 likely completes; L9 likeliest to hang).
+
+## Recovering from a hang without a reboot (offline, 2026-12-03)
+
+Every hang so far cost a reboot because the runbook said "the GPU is stuck
+until reboot". That was never tested: the records only show that `rmmod`
+works after a hang. And every `insmod` already boots the firmware through a
+**PMGR reset of the GFX power domain** (`pvr_apple_t8015_boot()` →
+`pvr_apple_t8015_reset()`: assert, 2-3 ms, deassert) with fresh init data,
+after taking a core left on through state 0. A reload should therefore
+clear a hung USC thread, its MMU fault and the firmware's state.
+
+`device/gpu-recover.sh` tries it and has to prove the GPU healthy before
+anything else runs: rmmod (exit 0) → insmod (firmware initialized) → null
+job `0, stamp 1, fault 0` → mode `z` with the MMU fault register 0 → the
+known-good 14L6 completes → no new kernel errors. Otherwise
+`NOT RECOVERED: <step>`, and we reboot as before.
+`gpu-shader-seq.sh -r` calls it after a hang and continues (at most two per
+run). First use: by hand after a hang, read each step, then `-r`.
+
+Risk: the red screen of 11-29 came at the reboot after a hung null job, so
+a hung GPU can leave the display path odd. Recovery stops at the first
+failed check, and the reboot is then the same as it would have been.
