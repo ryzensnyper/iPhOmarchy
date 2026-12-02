@@ -1426,3 +1426,23 @@ cache can't explain.
 
 Run order: `gpu-shader-seq.sh -n -r Ld B3 B4` (Ld can't hang; B3/B4 hang
 only if the hypothesis is wrong, and -r recovers).
+
+## Same boot, 04:30: `-n -r Ld B3 B4`, all complete, no recovery needed
+
+| test | result |
+|---|---|
+| 14Ld (store after moves + 8 waits) | completes; word at +0x800 still 0; dummy page unchanged |
+| **14B3** (r0 = 1, 8 waits, if, loop) | **completes** (stamp 3) |
+| **14B4** (r0 = 1, 8 × r7 = 0, if, loop) | **completes** (stamp 4) |
+
+34.2-34.3 °C, no errors. Kernel bytes as built.
+
+**Confirmed: a `d2` move's result isn't ready for the next instruction.**
+14B2 (no gap) hangs; the same with 8 waits or 8 unrelated moves exits.
+Any kernel must put a gap (waits or other work) between a move and its
+first use. Earlier tests that read move results immediately (14B, 14B2,
+the W/X/Y address setups, every store's last move = r0 data) are suspect.
+
+**Stores remain invisible** even with ready registers (14Ld): the store
+encoding or what it needs (wait group, length bit, uniform base as in
+Apple's) is the next question, not register timing.
