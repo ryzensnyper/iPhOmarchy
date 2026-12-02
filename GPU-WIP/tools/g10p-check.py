@@ -39,6 +39,8 @@ TESTS = {
     'B3':  ('({ u8 *q = g10p_mov_d2(k, 0, 1); int j; wr16(k, 0, 0x01d2); for (j = 0; j < 8; j++, q += 2) wr16(q, 0, 0x0038); wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '32-bit move, 8 waits'),
     'B4':  ('({ u8 *q = g10p_mov_d2(k, 0, 1); int j; wr16(k, 0, 0x01d2); for (j = 0; j < 8; j++) { q = g10p_mov_d2(q, 0, 0); wr16(q - 6, 0, 0x01d2 | 14 << 9); } wr16(q, 0, 0x0052); wr32(q, 2, 0); wr16(q, 6, 0xc000); wr32(q, 8, 0); wr16(q, 12, G10P_USC_STOP); })', 1, '32-bit move, 8 filler moves'),
     'Ld':  ('g10p_code_window(k, G10P_CW_STORE_WAIT, G10P_CODE_BASE + G10P_TARGET)', 1, 'store, 8 waits after moves'),
+    'Le':  ('g10p_code_window(k, G10P_CW_STORE_END, G10P_CODE_BASE + G10P_TARGET)', 1, 'gap + Apple ending'),
+    'Lf':  ('g10p_code_window(k, G10P_CW_STORE_END, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET)', 1, 'gap + Apple ending, data page'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
@@ -112,6 +114,10 @@ def decode(b, chunks):
             lines.append('%04x  08 01                    stop' % i); i += 2; break
         if b[i] == 0x38:
             lines.append('%04x  38 %02x                    wait %d' % (i, b[i + 1], b[i + 1])); i += 2; continue
+        if b[i] == 0xde:   # Apple's post-store word (corpus: de 00/02 00 00 40/80 00), meaning unknown
+            lines.append('%04x  %s  Apple end (de)' % (i, b[i:i + 6].hex(' '))); i += 6; continue
+        if b[i] == 0x41:   # Apple's 41 01 00 80 before stop, meaning unknown
+            lines.append('%04x  %s        Apple end (41)' % (i, b[i:i + 4].hex(' '))); i += 4; continue
         if b[i] == 0xd2:
             imm = int.from_bytes(b[i + 2:i + 6], 'little')
             D = (w >> 9) & 0x3f

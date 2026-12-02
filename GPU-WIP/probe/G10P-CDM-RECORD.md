@@ -1446,3 +1446,29 @@ the W/X/Y address setups, every store's last move = r0 data) are suspect.
 **Stores remain invisible** even with ready registers (14Ld): the store
 encoding or what it needs (wait group, length bit, uniform base as in
 Apple's) is the next question, not register timing.
+
+## Store variants with a gap and Apple's ending (built, DEBUG `2d127d071b37`)
+
+Offline evidence first:
+- **Our store bytes are an ordinary Apple form.** Register base,
+  immediate offset, shift 0, mask x, i32: 42 times in the corpus (e.g.
+  `45 09 1c 01 10 d0 12 00`). The instruction isn't exotic.
+- **Not read-only:** our test pages map with the Rogue read-only bit clear,
+  and a protection error would show as an MMU fault (never seen).
+- **Every store before 14Ld followed its moves directly** (14D/E, 14F/G with
+  Apple's uniform base, 14H/I, 14X*): void under the move-gap finding.
+- **What follows Apple's stores** (corpus): `de 00` (104), `de 02` (82),
+  another store, `38 01` (37). The commonest full tail is
+  `de 00 00 00 80/40 00`, `41 01 00 80`, stop (74 stores).
+- LoadShader bits 36..37 = AGXMetalA11 program `+0x348 >> 6` (0x209e18244),
+  a size in 64-byte units capped at 3: likely per-thread memory, not a
+  store enable.
+
+| test | kernel | shows |
+|---|---|---|
+| **14Le** | moves, 8 waits, store → code page +0x800, `de 00 00 00 80 00`, `41 01 00 80`, stop | word 0 → `0xc0ffee14` |
+| **14Lf** | same, store → data page `0x203000` (host prefill `0x5a5a5a5a`) | word → `0xc0ffee14` |
+
+Neither has a loop; both can't hang (-n covers any junk address).
+Run: `gpu-shader-seq.sh -n -r Le Lf`. tools/g10p-check.py now frames `de`
+(6 B) and `41` (4 B).
