@@ -1385,3 +1385,26 @@ RECOVERED**. 34.1 °C, no kernel errors.
 (14B) hangs on any boot. Still to confirm: recovery after an MMU-fault hang
 (the no-fault mode now avoids those), and that real kernels (not only
 `stop`) run after a recovery.
+
+## Same boot, 04:10: `-n -r W2 L6 L8`
+
+| test | result |
+|---|---|
+| 14W2 (no-fault on) | **hangs** (-110, no fault, CDM debug `0x4dbf8e`), dummy page unchanged → `gpu-recover.sh` **RECOVERED** |
+| 14L6 (no-fault **off**: the reload reset the module parameter) | **completes**; word `0x840` (the host's pointer, untouched) |
+| 14L8 (store marker, then load back; no-fault off) | **completes**; word `0x5a5a5a5a` (host prefill: store invisible) |
+
+34.4-34.6 °C, no kernel errors, one recovery used.
+
+- **Recovery works for real kernels:** after the W2 hang and a reload, two
+  load + `if` + loop kernels ran to completion.
+- **14L6 repeats** (second success overall; first right after a recovery).
+- **14L8:** the load read the host's `0x5a5a5a5a` (non-zero → the `if`
+  exits); the store before it again left no trace.
+- **The `if` does work** when r0 comes from a load (L6, L8), but not when
+  it comes from a `d2` move (14B, 14B2, both always hang). Candidates: a
+  move → `if` hazard (14B2 has no wait between them; loads are followed by
+  waits), or the move writing a different register than the `if` reads.
+- **14W2 hung** here, where it once loaded correctly: also a move-set
+  address + loop check; unexplained.
+- `gpu-shader-seq.sh` now re-enables the no-fault mode after a recovery.

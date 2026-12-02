@@ -11,8 +11,8 @@
 #       RECOVERED; at most 2 recoveries per run. Without -r, a hang stops
 #       the run (the GPU stays stuck until a reload or reboot).
 # Arm the watchdog and load the module first; rmmod afterwards.
-rec=0; left=0; nf=/sys/module/powervr/parameters/g10p_nofault
-if [ "$1" = "-n" ]; then echo 1 > $nf || exit 1; echo "no-fault address space on"; shift; fi
+rec=0; left=0; nofault=0; nf=/sys/module/powervr/parameters/g10p_nofault
+if [ "$1" = "-n" ]; then nofault=1; echo 1 > $nf || exit 1; echo "no-fault address space on"; shift; fi
 if [ "$1" = "-r" ]; then rec=1; left=2; shift; fi
 trap 'echo 0 > $nf 2>/dev/null' EXIT
 for m in "$@"; do
@@ -29,6 +29,8 @@ for m in "$@"; do
 		echo "14$m did not complete: recovering"
 		left=$((left - 1))
 		if ! sh /run/t/gpu-recover.sh; then echo "stop: recovery failed after 14$m"; exit 1; fi
+		# the reload resets module parameters
+		if [ "$nofault" = 1 ]; then echo 1 > $nf || exit 1; echo "no-fault address space on again"; fi
 	fi
 done
 echo "all done"
