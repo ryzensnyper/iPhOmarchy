@@ -137,7 +137,8 @@ The DEBUG commits never go upstream.
    allocation (LoadShader temp count). Offline: the A11's 32-bit move is
    probably `0xd2` (AGXMetalA11's uniform DMA and Apple's constants), not
    `0x62`: **14B confirmed it** (first working register write); **14A**'s
-   store with 0xd2 moves still writes nothing: the store is next. Earlier
+   store with 0xd2 moves still writes nothing, nor with Apple's endings
+   (**14C-14E**). Next: uniform-base store via ESL uniform DMA. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something

@@ -573,3 +573,10 @@ hung):** 14h/14i's Apple endings again, now with `0xd2` moves (14h/14i
 loaded nothing). **14C:** store, `41 01 00 80`, stop (kernel 79's ending);
 **14D:** store, `de 00 00 00 80 00`, `41 01 00 80`, stop; **14E:** the same
 with `…40 00`. All mapped, data-page target, CDM barrier, canary at VA 0.
+
+**14C-14E results (same boot):** all three complete (stamps 2-4, no fault),
+data-page target 0, canary unchanged; 35.4-35.5 °C, no errors. Apple's
+endings don't make the register-base store land either. Next offline: the
+uniform path (load u0:u1 in the ESL with the uniform-DMA encoding from
+`addIndirectUniformDMA`, then a uniform-base store like Apple's), and the
+store bits against Apple's register-base stores.
