@@ -8,6 +8,9 @@ if grep -q '^powervr ' /proc/modules; then
     timeout 30 rmmod powervr; echo "rmmod old powervr exit $?"
 fi
 timeout 30 modprobe -a drm_gpuvm drm_exec gpu_sched
-timeout 60 insmod /run/powervr.ko apple_perf_state=1; echo "insmod exit $?"
+# GPU_KO_ARGS: extra DEBUG module parameters, e.g. "g10p_pte_clear=8" (map
+# without SLC bypass); export it so gpu-recover.sh's reload keeps it.
+# shellcheck disable=SC2086
+timeout 60 insmod /run/powervr.ko apple_perf_state=1 $GPU_KO_ARGS; echo "insmod exit $? (args: ${GPU_KO_ARGS:-none})"
 sleep 2
 dmesg | sed -n '/gfxkf: setup/,$p' | grep -E 'powervr|drm' | tail -3

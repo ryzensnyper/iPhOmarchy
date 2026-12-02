@@ -1532,3 +1532,36 @@ lines of it could explain the "junk" loads and 14L6's on/off success.
 | o1..of | no | PTE/region sweep, now with the gap + Apple-ending store |
 
 Also: the driver now scans the whole data page for the marker.
+
+## Apple's GPU PTE form: no SLC bypass (offline, 2026-12-03 ~06:30)
+
+The AGXG10P kext page-table class (vtable at kext const `0x484318`):
+- `+0x150` (kext `0x49f84`) maps one page: PTE = `attr(flags) | pa`.
+- `+0x180` (`0x43890`) gives attr: `1 | (flags & 1) << 1 | (flags >> 4 & 1) << 62`.
+  That's Rogue's layout: valid, read-only, PM/FW protect.
+- `+0x178` gives `3` for directory entries (valid + 16K page size).
+- `+0x170` gives the top-level form from the object (`+0x2f8`).
+- At setup (`0x4a400..0x4a63c`) Apple points every unused entry at a shared
+  scratch table and page. Unmapped GPU addresses never fault on iOS, which is
+  what our `g10p_nofault` copies.
+
+**Apple never sets bit 3 (SLC bypass) or bit 2 (coherent).** We set bit 3 on
+every page we map (`PVR_BO_FW_FLAGS_DEVICE_UNCACHED`). If A11 drops or
+misroutes USC writes that carry bit 3, that explains reads working and stores
+vanishing. Sweep o5 (`0x248000`, flags 0) was the right test, but it ran with
+the old unready-register store.
+
+Built (`e27c0d68ea37`, `powervr-14Li.ko` sha `cf8202fce8a29770`):
+- `g10p_pte_clear=8` (insmod time; `GPU_KO_ARGS="g10p_pte_clear=8"` in
+  `gpu-load-ko.sh`, which recovery reloads keep) maps every page Apple's way.
+- The no-fault dummy page now uses Apple's form too.
+- The o-sweep now uses 14Le's store (gap + Apple ending).
+
+**Next-boot plan (needs the user's go):**
+1. Default load: null, 14b, then
+   `gpu-shader-seq.sh -n -r Lh Lg o5 o3 o0 Le Lk Li Lj`
+   (stores first; the possible hangs Lk/Li/Lj last). rmmod.
+2. `export GPU_KO_ARGS=g10p_pte_clear=8`; load: null, 14b, then
+   `gpu-shader-seq.sh -n -r Le Lf Lh Li Lj`. rmmod; unset.
+   If firmware init or the null job fails with bit 3 cleared, that's an
+   answer too: stop and reload without it.
