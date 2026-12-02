@@ -251,3 +251,9 @@ Store encoding cross-check (corpus, long-form stores): in `agc.main`
 programs, register-base stores with bits 44..47 = `d` (ours) are the most
 common (8 of 22); the progress marker's `f` (uniform base) is unique. So our
 store's form is ordinary.
+
+**14m result (2026-12-02):** stream `{3, 4, 1,1,1, 1,1,1}`, `0xc0000160`,
+`0x80000000`. The job completes (stamp 2, no fault), CDM SERV = 1, no MMU
+fault, no firmware fault record, data-page target still 0. The CDM accepts
+the barrier token (no hang), but the store still doesn't show. A missing
+flush isn't the whole story, or the store never executes.

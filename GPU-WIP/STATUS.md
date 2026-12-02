@@ -123,7 +123,8 @@ The DEBUG commits never go upstream.
    own one-thread store kernel (progress_marker_compute) is dispatched with
    grid 1x1x1 like ours, but Apple's streams carry the CDM barrier
    `0xc0000160` (invalidate+flush+fence) after the dispatch / before the end;
-   ours had none. **14m** (store + barrier) is built, not run. Earlier
+   ours had none. **14m** (store + barrier): completes, CDM takes the
+   token, still no write. Earlier
    plan: the store's encoding or what has to follow it —
    Apple's kernels end `00de 0000 0040`, **`0141 8000`**, `0108` (14d tried
    only the first); then a kernel without the store that changes something
