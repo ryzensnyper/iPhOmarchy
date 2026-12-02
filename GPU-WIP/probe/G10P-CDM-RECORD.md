@@ -1575,3 +1575,33 @@ Built (`e27c0d68ea37`, `powervr-14Li.ko` sha `cf8202fce8a29770`):
   tables `x*100/range`), and its source struct is the power configuration.
 - So they are most likely clock/power-controller tables. They are not a USC
   write enable, and they rank below the SLC-bypass lead.
+
+## 12-03 10:19 boot: store visibility and Apple's PTE form (no hang, no reboot)
+
+Module `powervr-14Li.ko` (cf8202fc). Every job completed, fault 0, oops 0, 31.1-31.5 C.
+
+**Phase 1** (default PTEs, -n): `Lh Lg o5 o3 o0 Le Lk Li Lj`.
+- **Lg completed:** the no-fault dummy page answers USC loads at unmapped VAs
+  (0xd00dd00d is non-zero, so the loop exits). The dummy works as a control.
+- **Lh:** dummy page unchanged. A store to an unmapped VA writes nothing there either.
+- **o5, o3, o0, Le:** host words still 0. o5 is a page in Apple's PTE form.
+- **Li, Lj completed** (store marker, gap, r0 = 0, gap, load, loop while
+  r0l == 0); the host word stays at its 0x5a5a0000 fill.
+- **Lk (code page load check after Le) completed** while host RAM holds 0.
+- So the GPU reads back a non-zero low half after its own store, but RAM never
+  changes. That points to stores held in a GPU-side cache with no write-back.
+  The alternative is a load that returns non-zero junk.
+
+**Phase 2** (`g10p_pte_clear=8`, every mapping without SLC bypass): the
+firmware, null job and 14b all work. `Le Lf Lh Li Lj o0` all complete and the
+stores are still invisible. **The SLC-bypass bit alone is not the cause.**
+
+**Next control (needs a go):** reload (PMGR reset), then run **Lk first**,
+with no store to the code page since the reset.
+- Lk hangs (expected, then recover): loads are honest, and the earlier Lk/Li
+  completions mean the GPU saw its stores in its own cache.
+- Lk completes: loads return junk (or a cache survives the reset), and Li
+  proves nothing.
+If the cache reading holds, the open question is what flushes or writes back
+the GPU cache to RAM: the end-of-job cache command, FinalizeCompute's 0xf vs
+0x17, the A8X-style RGX flush register, or the kick's cache-op fields.
