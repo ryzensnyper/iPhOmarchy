@@ -650,3 +650,11 @@ Apple's `if` + loop, which works (14B):
   completing = the store really doesn't happen.
 
 Both hang in the bad case: one boot each in the worst case; 14K first.
+
+**14K result:** hangs (-110, CDM DEBUG_STATUS `0x4dc1d2`): the load brought
+back no non-zero value (35.9 °C, no errors; 14M not run, GPU stuck until
+reboot). Load census afterwards: **all common long loads in Apple's corpus
+have bit 26 set** (`05 51 14 05 10 c0 12 00` 168x, `05 11 40 0c …`
+146x, …); ours had it clear. Apple's stores all have bit 26 clear, like ours.
+`38 00` (2-byte `wait`) follows a long load 246 times. Rebuilt with bit 26
+set (DEBUG `6556105aada3`): 14K/14M need a fresh boot.
