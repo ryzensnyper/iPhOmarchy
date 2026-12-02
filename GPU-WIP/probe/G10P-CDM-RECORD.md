@@ -434,3 +434,25 @@ test the moves without a store (built, DEBUG `7fd8f7fe8e9b`):
 - **14v:** 14t with Apple's `0x12` moves.
 
 Each boot: 14u first, then one of 14t/14v (the hang ends the boot).
+
+## 14u result: the branch question reopens (2026-12-02, fresh boot)
+
+**14u** (`62 01 00…` r0 = 0, `62 05 2b 00 00 00` r1 = `0x2b`,
+`52 00 42 a0 02 00` if_icmp r1l == `0x2a`, `00 c0 …` jmp_exec_any +0, stop)
+**hangs** (-110, CDM DEBUG_STATUS `0x4dbee9`), where it should have completed.
+14t was not run. rmmod OK, no errors; battery 37.2 °C (close to the 38 °C
+stop line: let it cool before the next run).
+
+Three readings, none settled:
+
+1. `if_icmp` doesn't clear the mask as G13's does (G10P encoding or
+   operand types differ);
+2. the move didn't load r1, and whatever r1 held equalled `0x2a` (unlikely);
+3. **`0xc000` doesn't test the mask on G10P**: then it's an unconditional
+   jump, and 14r showed only that code runs, not that lanes are active.
+
+Built (DEBUG `f85bdc3d3ac6`): **14w**, `jmp_exec_none +0` (`0xc020`), then
+stop. **Completes**: the branches test the mask and a lane is active, so 14r
+stands and reading 1 is the likely one. **Hangs**: the `0xc0x0` jumps ignore
+the mask (or no lane is active), and no branch test so far says anything
+about lanes.
