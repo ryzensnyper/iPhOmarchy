@@ -1226,3 +1226,33 @@ purpose to try the recovery once, then 14Lc.
    page) faults at junk. So every USC load except that one has read junk, and
    "loads work" is unproven again. Worth reproducing exactly: on a fresh
    boot, 14B (sanity), then 14L5 then 14L6.
+
+## How iOS recovers a hung GPU (offline, kext + firmware, 2026-12-03)
+
+- **The firmware does it.** Its restart reasons (kext strings near `0xa1a8`,
+  `0xbd8c`): "GPU Hang - Channel Restart", "progress timeout", "timestamp
+  timeout (locked/unlocked)", "firmware-detected lockup", "CDM Kill timeout",
+  `guilty_dm`; per-engine kill counts (DM/GTP/FRG/CDM). The firmware detects
+  the lockup, kills the engine, and reports it (`processFirmwareInitiatedRecovery`).
+- **Kext side of a restart** (kext `0x32a68`): send the firmware RTKit
+  message **`0x85 << 48 | counter`** (beside `0x81` init, `0x83` doorbell,
+  `0x84` mapping descriptors), then poll a firmware-written counter for
+  `counter + 1` ("Failed to stop GFX FW for GPU recovery" otherwise).
+  `resumeFirmwareAfterRecovery` (kext `0x37248`) then writes
+  `[X+0x1080] +0x20 = 0`, `+0x30 = 1` in a shared page the firmware polls.
+- The GPU-side reset lives in the firmware's `agx_recovery` task, which
+  drives Fender power-state transitions (fw `0x17414` polls the Fender state
+  `& 0x1f`, `agfPollFenderRegIgnoreRecovery`). `AGXFender::resetGPCSleepStateBits`
+  is a panic stub on the A11.
+
+Copying this needs the firmware's lockup-detection fields in the init data,
+the ack counter's and `X+0x1080`'s place in our layout: real RE work, and a
+raw message we'd otherwise be guessing at.
+
+**A cheaper way to stop most hangs:** every hang tonight but one was an
+**MMU fault** (a load or store at a junk address stalls the GPU for good).
+A DEBUG "no-fault" GPU address space, with every unmapped PC/PD/PT entry
+pointing at one dummy page (shared dummy PD and PT), can't fault: junk loads
+read the dummy page's pattern and junk stores land in it, where the host
+can see them. Tests would still hang on an infinite loop, so loop checks
+need designing around it (a dummy pattern that's non-zero).
