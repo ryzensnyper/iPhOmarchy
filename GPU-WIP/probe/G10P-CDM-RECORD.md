@@ -1705,3 +1705,39 @@ either at the end of a job.
 `-f 0x17 -n -r Le Lf`, `-f 0x27 -n -r Le Lf`, `-f 0x7ff -n -r Le Lf`. A target
 showing the marker (`0xc0ffee14`) names the command. A "NOT DONE" status or
 a hang at the next job means that command wedges the GPU: recover and go on.
+
+### 13:48 run (same 10:12 boot, no hang, no reboot): **0x7ff writes the stores back**
+
+Module 14hf; load, null job, mode z (fault 0), 14b all OK; 29.7-30.1 C; oops 0.
+
+| run | Le (code page +0x800) | Lf (data `0x203000`) | dummy page |
+|---|---|---|---|
+| `-f 0x17 -n -r Le Lf` | 0 | `0x5a5a5a5a` | unchanged |
+| `-f 0x27 -n -r Le Lf` | 0 | `0x5a5a5a5a` | unchanged |
+| `-f 0x7ff -n -r Le Lf` | 0 | `0x5a5a5a5a` | **Le: +0x3ef8 = `0xc0ffee14`; Lf: +0xa2c = `0xc0ffee14`** (one word each) |
+
+Status `+0x18038` read 0x1 before and 0x1 again ~10 us after every command,
+so it can't show whether 0x17/0x27 ran at all. Every job completed; the jobs
+after a 0x7ff ran normally.
+
+What it shows:
+- A store is held on the GPU until some bit of 0x7ff (outside 0x17/0x27)
+  writes it out. 0xf/0x17/0x27 don't.
+- The write-out goes to the **wrong VA**: one unmapped under -n (so the
+  dummy page), with page offset 0x3ef8 (Le) / 0xa2c (Lf) instead of
+  0x800 / 0x000. Neither is line-aligned, and the two offsets don't differ by
+  the targets' difference.
+- Only **one word** changed, not a 64-byte line: a write with byte enables
+  (a store/write buffer), not a writeback of a cached line holding page data.
+- Yet Li (store then honest load at the target) completes: the GPU's own
+  read hits the held store by its right address. The address goes wrong
+  only on the way out (or the held entry keeps a partial address).
+- Code and data pages are `DEVICE_UNCACHED` (write-combined) and the dummy
+  page too, so the host reads RAM; no CPU-cache artefact.
+
+**Next (same boot, needs a go):**
+1. `-f 0x7ff -n Le Le Lf Lf Lh`: are the offsets repeatable per target? Lh
+   targets an unmapped VA (0x1108000800): does it land at +0x800?
+2. Bit bisect on Le: `-f 0x47`, `0x87`, `0x107`, `0x207`, `0x407` (one per run).
+3. Last (may hang): `-f 0x7ff -r Le` **without -n**: the wrong-VA write
+   then faults, and the dump's fault register gives the full VA.
