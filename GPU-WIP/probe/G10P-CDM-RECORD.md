@@ -2212,3 +2212,64 @@ pages are write-combined and the host writes before the kick).
 - The battery didn't warm (33.2 → 33.3 C) at the lowest perf state.
 - The job counter restarted at the 6th config (runtime suspend in between);
   it made no difference.
+
+## 12-03 evening (offline): minimal and proper compute paths
+
+**Minimal path** (driver `3e7d505fbc93`): debugfs `apple_g10p_run`. A write of
+a 52-byte header (magic "G10R", version 1, code size, buffer size, grid[3],
+tg[3], chunks, timeout, flags), then USC code and a buffer, runs the kernel once.
+The buffer sits at the fixed VA 0x1130000000, and a read returns it after
+the job. Tools:
+- `tools/g10p_asm.py`: an assembler for the proven forms only (mov, get_sr,
+  load32/store32 with a register offset, iadd_imm, add_shl1, end). It
+  reproduces the 14Lx/14Lz kernels byte for byte.
+- `device/g10p-run.py`: the phone-side runner and checker, with `--vm`/`--vmtest`.
+
+**Proper path** (driver `b6ef3157a6ef`): on T8015 the powervr job ioctl already
+reaches the G10P firmware (`write_compute`). Three things were missing:
+
+1. **VM switch.** The generic switch wrote A10 registers (0xE140/0xE148) and
+   P+0x162c. Firmware RE (fw.bin, Thumb, base 0):
+   - `0x19abe` (power-up, after the RGX reprogram `0x8070`): writes each
+     context index to RGX +0x17030 and the root PFN of `root[c]` (T+0x914c
+     array; masks at T+0x9150..) to +0x17038.
+   - `0x19cd4(ctx)`: generation compare, then RGX **+0x17020 = level | ctx << 3**,
+     level from the table at 0x2fc40 = {4 (full), 2, 1}, polled until clear.
+   - The compute command's `+0x10` is the MMU context (RGX +0x10200 bits 8+).
+
+   New `switch_vm` hook: root[0] and P+0x162c. When the GPU is powered it
+   also writes +0x17030 = 0, +0x17038 = PFN and +0x17020 = 4 (polled). The
+   generation bump stays.
+2. **Write-out.** New `write_out` hook (cache command 0x40, status bit 0,
+   2 ms). It runs in the completion check before the compute fences signal,
+   and the fences are capped at `wb_seq`. A chip with it keeps one compute
+   job in flight. 0x20 is never sent.
+3. **Code window.** `g10p_code_base` (0444, default 0x1100000000, must be
+   4 GiB aligned) sets P+0x10/+0x18 and every debug use. Userspace needs the
+   USC code heap, **0x2c00000000**.
+
+There is also `g10p_vm_switch` (DEBUG), which lets userspace-VM compute
+jobs through `t8015_prepare_job`.
+
+Device tests (`device/gpu-proper.sh`, one boot, two module loads):
+`g10p-run.py` (minimal path, automatic write-out), then `--vmtest` (kernel
+VM, second VM, kernel VM: same VAs, different data). After that,
+`g10p_code_base=0x2c00000000 g10p_vm_switch=1` runs `g10p-run.py` and
+`g10p-uapi.py` (its own VM, BOs in the heaps, compute context, SUBMIT_JOBS,
+syncobj; the compute command stream is 36 bytes as on the A10 feature set,
+override with `--cmd-len`).
+
+**Upstream tools worth using** (checked 12-03):
+- Mesa `src/asahi/isa/AGX2.xml` + `isa.py`/`gen-disasm.py`/`test-disasm.py`
+  (MIT): a data-driven AGX ISA spec. Its memory fields match G10P exactly:
+  data `10:15 40:41 49 52:55`, base `16:19 36:39 27`, index
+  `20:23 32:35 56:63 24 25`. A `G10P.xml` derived from it, with the ALU
+  forms changed (6-byte iadd, `d2` mov, `0x62` get_sr), would give a real
+  disassembler/assembler and a test harness. That beats hand decoding (and
+  applegpu.py, which we don't run).
+- OrchardLinux Mesa `src/imagination/g9p/`: the A10 backend (NIR to G9P,
+  ISA encoders, CDM layouts). A G10P backend would sit next to it.
+- Mesa's PowerVR drm-shim (`src/imagination/drm-shim`): offline compiles and
+  control-stream dumps without the device.
+- `gpu/tools/a10/tools/pvr-compute-test.c`: the A10 uAPI client that
+  `g10p-uapi.py` follows.
