@@ -1890,3 +1890,30 @@ same kernel, no reboot):** swap; null; 14b; then, all with 14Lr's kernel unless 
 3. `-r Lr` twice with no `-f`, the second after a runtime suspend (> 1 s idle):
    does anything else (power-down 0x17 path) write it out?
 No test here should fault: every address is mapped.
+
+### 16:31-16:40 round (same boot; 32.8 → 34.3 C; no hang, no errors)
+
+First try with `14ls`: Ls faulted at `0x2400203100` (= `0x24_00203124`; the
+fault register drops the low 6 bits). So **`d2 07` writes r1's upper 32
+bits**: r1 is a 64-bit register, with D = 2 its low half and D = 3 its high
+half. Lr only worked because `0x203000`'s low byte is 0. Fixed (`d2 07` =
+upper word, 0), plus a 2 ms wait after the host write-out (`14lt`,
+`2f9035c2965cf345`):
+
+| job | test | result |
+|---|---|---|
+| 3 | Lr, 0x47 | not written (the first shader job after 14b missed, 3 of 3 times so far) |
+| 4 | **Ls**, 0x47 | **marker at data +0x3124 exactly** |
+| 5 | Lr, 0x47 | marker at +0x3000 |
+| 6 | Lr, **0x101c0** | not written |
+| 7 | Lr, **0x1c0** | written |
+| 8 | Lr, **0x40** | written |
+| 9 | Lr, no write-out (job 1 after a suspend) | not written |
+
+- **Store recipe:** r1.lo = `d2 05 <lo>`, r1.hi = `d2 07 <hi>`, data in r0,
+  `45 01 04 01 00 d0 12 00`, then a cache command with bit 0x40 after the job.
+- **The write-out bit is 0x40 on its own.** The firmware's per-context form
+  `ctx << 24 | id << 16 | 0x1c0` works with id 0, but not with id 1 (our
+  context state's `CTX_ID`): the id field selects which context to write
+  out, and our jobs run as id 0.
+- Open: why the first shader job after 14b loses its store.
