@@ -2138,3 +2138,24 @@ time: word 5 = 4 with grid 1 may be invalid, so run it last).
 slot 32 + tid = tid / 8); Lx with 1 thread, then word 2 = 32 (expect copy =
 in, out = in + 1). Fallbacks: if copy is wrong the load form is off; if only
 out is wrong the iadd immediate type is off.
+
+### 17:27-17:32 on device: threadgroups and the FIRST COMPUTING KERNEL (same boot, 32.6-33.1 C, no hang, no errors)
+
+`powervr-14lx.ko` `107b8cbff26dd6f4`, then `powervr-14lx2.ko` `5e3a3e47772706b6`
+(the same plus the 14Lx result print, which the first build missed):
+
+- **14Lw, rec word 2 = 32, word 5 = 8:** slot tid = **tid % 8**, slot
+  32 + tid = **tid / 8** (thread_position_in_threadgroup.x,
+  threadgroup_position_in_grid.x). **Words 2 + 5 = total threads +
+  threadgroup size, as in the iOS record.**
+- **14Lx, 32 threads:** copy[i] = in[i] = `0x1000 + 0x11 i` (load with
+  register offset, from the code window) and **out[i] = in[i] + 1**
+  (`0x1001 … 0x1210`). One thread: slot 0 of each only.
+- So these all work on G10P:
+  - **load** `05 DD 04 04 00 c0 12 00`: [r2:r3 + r0 × 4], data r(DD >> 2);
+  - **iadd** `0e DD AA BB 11 00`: dst bits 10..15, sources bytes 2/3, type 0 =
+    immediate, 1 = register;
+  - **store** `45 …` with a register offset;
+  - **get_sr** `62 …`;
+  - **CDM grid and threadgroups** (record words 2..7);
+  - the **0x40 write-out**.
