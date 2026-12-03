@@ -2667,3 +2667,36 @@ in Addenda 11–13).
 0 for 100, −100, 0.5 and 1e30. With saturation, any constant addend above
 −99 would give 1.0 for 100, so it's not fadd with a constant: it acts like
 a multiply by zero, or it isn't an arithmetic result at all. Unresolved.
+
+## Addendum 18 (2026-12-04): probe round 6: fmul/ffma, transcendentals, conversion, 16-bit
+
+4 jobs, 39 probes, all fences signalled, no kernel errors, 33.3 → 33.4 °C
+(log `round6-2026-12-04.txt`).
+
+| encoding (group) | results | meaning |
+|---|---|---|
+| a1645 (0x4a) | .25·.5 = .125; 3·(−.5) = −1.5; 1.5·2.5 = 3.75 | **fmul** |
+| a1627 (0x4a) | .125; −1.5 → 0; 3.75 → 1 | **fmul.sat** |
+| a1189 (0x4a) | .25; −1.25; 7.75 | **ffma** (no saturation) |
+| a1745 (0x0a) | 1/1.5, 1/−2.5, 1/0.3, 1/100.75 | **rcp** |
+| a1746 (0x0a) | 1/1.5 from fp16 0x3e00; 1/−2; 1/inf = 0 | **rcp**, fp16 source, fp32 result |
+| a1769 (0x0a) | 0.8165, NaN (−2.5), 1.826, 0.0996 | **rsqrt** |
+| a1501 (0x0a) | 0.585, NaN, −1.737, 6.655 | **log2** |
+| a1087 (0x0a) | 2.828, 0.1768, 1.231, 2.13e30 | **exp2** |
+| a962 (0x0a, o4 = 0x80) | 1.5 → 0x3e00, −2.5 → 0xc100, 0.3 → 0x34cd, 100.75 → 0x564c | **fp32 → fp16** |
+| a921 (0x16) | eq / lt pick c or d correctly on fp16 | **fcmpsel16** |
+| a2174 (0x0e) | 0xfff0 + 0x20 = 0x0010; 7 + 3 = 10 | **iadd16** (wraps at 16 bits) |
+| a313 (0x7e) | 0xff → 7; 0x1234 → 4 | **bitop and16** with immediate 7 |
+
+* Saturation is a fixed bit of the encoding, not an operand: a934/a1627
+  saturate, a1645/a1189 don't.
+* The single-source 0x0a forms are G13's floating-point unary ops
+  (rcp, rsqrt, log2, exp2).
+* a962's `o4 = 0x80` is very likely an 8-bit float immediate −0.0 (G13
+  format), i.e. "fadd x, −0.0" written to a 16-bit register. This would be
+  the first sign that type 0 in a custom slot is an immediate here
+  (Addendum 13). It's unproven: only 0x80 was tried.
+* bitop's truth table is in the encoding's base bits: o1 = 0x20 gives
+  and-not for a264/a267 but and for a313.
+* With rounds 1–6, 54.6 % of all corpus units are device-named. The XML
+  forms (load/store/wait/mov/stop) come on top of that.

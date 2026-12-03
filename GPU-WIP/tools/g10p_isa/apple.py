@@ -66,7 +66,7 @@ def _mods(meta):
     return _MODS if meta.get('enc') == 'src' else _CMODS.get(meta.get('fn'), ())
 
 
-# Device-proven meanings (probe rounds 1-5, 2026-12-04, KB Addenda 14-17).
+# Device-proven meanings (probe rounds 1-6, 2026-12-04, KB Addenda 14-18).
 # Printed as a trailing comment only; the a<N> text stays the source of truth.
 PROVEN = {
     'a934': 'fadd.sat a, b', 'a1135': 'ffma.sat a, b, c',
@@ -83,6 +83,10 @@ PROVEN = {
     'a2274': 'else_icmp.{c:o2} a, imm', 'a628': 'pop_exec',
     'a573': 'jmp_exec_none (offset from this instruction)',
     'a2094': 'iadd a16, b16', 'a2086': 'iadd a, b16', 'a2092': 'iadd a16, b',
+    'a1645': 'fmul', 'a1627': 'fmul.sat', 'a1189': 'ffma',
+    'a1745': 'rcp', 'a1746': 'rcp (f16 source)', 'a1769': 'rsqrt',
+    'a1501': 'log2', 'a1087': 'exp2', 'a962': 'f32 -> f16 (fadd -0.0?)',
+    'a921': 'fcmpsel16.{c} a, b ? c : d', 'a2174': 'iadd16', 'a313': 'and16 a, imm',
     'a3401': 'icmpsel (cond?)', 'a3402': 'icmpsel (cond?)', 'a3403': 'icmpsel (cond?)',
     'a3404': 'icmpsel (cond?)', 'a3405': 'icmpsel (cond?)', 'a3406': 'icmpsel (cond?)',
     'a3407': 'icmpsel (cond?)',
