@@ -1964,3 +1964,28 @@ also has the preflush:
    `g10p_rec_word=N g10p_rec_val=2`, then Lt: halves that change from the
    baseline are the ID registers (all threads write the same slots, last
    writer wins).
+
+### 16:40 preflush round (same boot, 36.2-36.5 C): 0x20 wedges the cache unit
+
+`powervr-14lt2.ko`; each line = lone 14b, then `-f 0x40 -r Lr` with:
+
+| job | preflush | result |
+|---|---|---|
+| 3 | none | not written (the miss again: 4 of 4) |
+| 5 | `0x27` | not written |
+| 7 | `0x7` | not written |
+| 9 | **`0x20`** | status `0x1 -> 0x0`, never done; **job hung (-110)** |
+
+- **No pre-kick invalidate fixed the first-job miss**, so the stale code cache
+  theory is weak. Still to look at: something about the first job after 14b
+  (14b submits through gpu-shader14.sh directly; jobs 5/7 also followed a 14b).
+- **`0x20` alone wedges the cache command unit:** status `+0x18038` went to 0
+  and stayed there, and the next job hung. At the recovery's rmmod the
+  firmware crashed (RTKit exception in System mode, PC `0xeec8`): its
+  teardown writes `0xf` to `+0x18030`, then the read of `+0x1803c` faults
+  (r3 = `0xc0018038`). The reload (PMGR reset) brought it back: null job,
+  MMU fault 0, 14b all passed. gpu-recover.sh said NOT RECOVERED only because
+  the firmware crash logged during its rmmod. **Never send `0x20` without the
+  low bits** (the firmware only sends `0x27`).
+- Round stopped there (a hang + 36.5 C); the 14Lt dump and record-count tests
+  didn't run.
