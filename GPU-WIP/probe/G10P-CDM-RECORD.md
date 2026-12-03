@@ -1881,3 +1881,12 @@ the firmware's exact form) and `-f 0x1c0`, `-f 0x40` with 14Lr: does the
 per-context form write the store out like 0x47? If so, a driver can send
 `ctx<<24 | id<<16 | 0x1c0` after each job (as the firmware would) until the
 type 7/9 command is understood.
+
+**Next device round (built: `1f5e2b2e2100`, `powervr-14ls.ko` sha `7d8e192572502afa`;
+same kernel, no reboot):** swap; null; 14b; then, all with 14Lr's kernel unless named:
+1. `-f 0x47 -r Lr Ls`: Ls must put the marker at data +0x3124 only (exact address).
+2. `-f 0x101c0 -r Lr`, `-f 0x1c0 -r Lr`, `-f 0x40 -r Lr`: does the firmware's
+   per-context form (or bit 0x40 alone) write the store out?
+3. `-r Lr` twice with no `-f`, the second after a runtime suspend (> 1 s idle):
+   does anything else (power-down 0x17 path) write it out?
+No test here should fault: every address is mapped.
