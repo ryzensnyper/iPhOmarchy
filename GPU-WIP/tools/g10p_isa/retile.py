@@ -76,30 +76,16 @@ def load_corpus(path):
 
 
 def frame(words):
-    """Frame `words` with the length model.  Returns [(start, length)]."""
+    """Frame `words` with the length model: the same plain walk as
+    disasm.py.  No forced starts: a load's third halfword is 0xc000 and a
+    store's 0xd000, so treating every 0xc0x0 word as a branch start cut real
+    loads in half (score.py, solve.py).  Returns [(start, length)]."""
     n = len(words)
     seq = []
     p = 0
     while p < n:
-        w = words[p]
-        if lengths.is_forced_start(w):
-            ln = lengths.length_of(words, p)
-            ln = max(2, min(ln, 2 * (n - p)))
-            seq.append((p, ln))
-            p += ln // 2
-            continue
-
-        # Do not let an unknown form swallow the next forced start.
-        nb = n
-        for q in range(p + 1, n):
-            if lengths.is_forced_start(words[q]):
-                nb = q
-                break
-        ln = lengths.length_of(words, p)
-        if p + ln // 2 > nb:
-            ln = 2 * (nb - p)
-        if ln <= 0:
-            ln = 2
+        ln = max(2, lengths.length_of(words, p))
+        ln = min(ln, 2 * (n - p))
         seq.append((p, ln))
         p += ln // 2
     return seq
@@ -137,9 +123,11 @@ def analyse(name, blob):
         op = words[p]
         if op not in lengths.BRANCH:
             continue
+        t = target_of(words, p, op)
+        if t == p:
+            continue        # zero offset: always "hits", so no evidence
         branches += 1
         branch_starts += 1
-        t = target_of(words, p, op)
         if t is not None and 0 <= t < len(words) and t in starts:
             hits += 1
 
@@ -205,8 +193,8 @@ def main():
     print(f'bytes:   {total_bytes}  words: {total_words}')
     print(f'XML:     {known}/{total_bytes} bytes decoded '
           f'({100.0 * known / total_bytes:.1f}%)')
-    print(f'branches: {branches} at an instruction start; '
-          f'{hits}/{branches} targets on one')
+    print(f'branches: {branches} with a non-zero offset at an instruction '
+          f'start; {hits}/{branches} targets on one')
     print('lengths:', ', '.join(f'{ln}B x{c}' for ln, c in
                                 sorted(lens.items())))
     for r in results:

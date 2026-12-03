@@ -2188,3 +2188,90 @@ and per-opcode branch hit rates are noisy below ~99 %.
 * The KB length story is now: §3-proven lengths + 6-byte fallback + word-1
   branch offsets; Addendum 5/7's uniform-6 claim stands for *lengths* but
   Addendum 7's `c020` field position is corrected above.
+
+## Addendum 9 (2026-12-03, evening): forced starts were circular; uniform-base loads; varying stores; lengths fitted but not identifiable
+
+Offline, no device time. Tools: `tools/g10p_isa/score.py`, `solve.py`,
+`lengths_table.py` (generated). Corpus: ds.g10p (94) plus every iOS 16
+pipeline object (14 compute, 237 vertex, 948 fragment), 1 293 objects,
+5.7 MB, all local scratch.
+
+### 1. The forced-start framing was circular (corrects Addendum 8 §3/§5)
+
+`retile.py` treated every `0xc000`/`0xc020`/`0xc010` word as a branch start
+and cut the unit before it short. But a device-proven load's third halfword
+is `0xc000` whenever its high fields are zero (bits 46/47 set, byte 5 =
+`0xc0`), and a store's is `0xd000`. So the framing cut real loads in half
+and invented branches, and it counted zero-offset branches as hits. Walking
+the way `disasm.py` does (no forced starts), the Addendum 8 model lands only
+43 % of function-ending stops and 65 % of non-zero branch targets. The
+"98.3 %" was mostly an artifact. `retile.py` now walks plainly and counts
+only non-zero offsets.
+
+### 2. Addendum 8 §5 (4-byte branches) is resolved: they are 8-byte loads
+
+In `02__agc.passthrough_vertex` the disputed units are
+`05 11 40 0c 00 c0 12 00` (and `…20…`, `…00…`). That is the device-proven
+`load32` byte for byte (opcode `0x05`|i32, bit 26, byte 5 `0xc0`, byte 6
+`0x12`), with bit 27 set. The whole shader decodes:
+
+```
+shiftadd r2, ^r5, ^r5            r2 = 3 * vertex_id
+mov      r3, 1.0f                (0652 0000 3f80, 6 B)
+iadd     r1 = r2 + 1 ; iadd r0 = r2 + 2
+load     r2, du0, r2.sx, i32     three 8-byte loads, uniform base u0:u1
+load     r1, du0, r1.sx, i32
+load     r0, du0, r0.sx, i32
+wait
+st_var   r3 -> 3 ; r2 -> 0 ; r1 -> 1 ; r0 -> 2 (final)   4 B each
+stop
+```
+
+* **Bit 27 = uniform base** (AGX membase bit 8), as in AGX2.xml. G10P.xml
+  zeroed it; now decoded (`duN`) and assembled. [corpus-attested]
+* **Varying output family, 4 bytes**: halfword 0 low 6 bits `0x01`,
+  bit 6 = no_var, bit 7 = final, register (16-bit half index) in bits 10:15;
+  halfword 1 = slot in the low bits, bit 15 (`u`) set. G13 is the same shape
+  with opcode `0x11`/`0x51`/`0x91`. The device-proven ending word
+  `0141 8000` is this family's **no_var with u**, so the compute ending is
+  "no varyings, stop". [corpus-attested; not yet in the XML]
+
+### 3. Fitting lengths per class: anchors satisfied, lengths not identifiable
+
+`solve.py` fits one length per class (low 7 bits | bit 15) by coordinate
+ascent with the device-proven forms fixed. The objective counts evidence
+the walk doesn't assume: function-ending stops landed, object ends exact,
+non-zero branch targets on a start, and a small per-unit cost
+(W_UNIT = 0.002; without it all-2-byte scores perfectly, because splitting
+keeps alignment).
+
+| fit | stops | exact ends | branch targets | units |
+|---|---|---|---|---|
+| hand rules (Addendum 8) | 607/2171 | 822/1293 | 49 % | – |
+| full corpus | 2171/2171 | 1293/1293 | 99.46 % | 1 034 066 |
+| even half → held-out odd half | 1083/1083 | 646/646 | 99.04 % | 517 451 |
+
+It generalises, but a second fit from a different seed also meets every
+anchor and **disagrees on 125 classes**, some very common (`0x8000` 2 vs 4,
+`0x0010` 6 vs 10, `0x0020` 2 vs 10, `0x0052` 2 vs 6). Anchors fix basic-block
+boundaries; many tilings fill a block. Start-vocabulary entropy doesn't
+separate the fits either. So `lengths_table.py` is good for framing between
+anchors and for round-trips, and **is not evidence for any one class's
+length**.
+
+Also an earlier fit without the unit cost over-split to an average of 3.9
+bytes per unit (`0652 0000 3f80` as three 2-byte units).
+
+### 4. Status
+
+* Round-trip is byte-exact on all 1 293 objects. Named-instruction bytes:
+  ds 9.9 %, compute 14.2 %, vertex 8.7 %, fragment 3.6 %.
+* `disasm.py` prints a unit as raw words when an operand can't be expressed
+  (empty register list, unmatched index case), so the text always reassembles.
+* Next evidence needed for lengths, in order:
+  1. decode families by field consistency (as done for loads and `st_var`):
+     a class whose operand fields decode to plausible registers at a fixed
+     length is pinned, and then it becomes a fixed rule in `solve.py`;
+  2. hand-decode small objects (`clearvertex`, the 14 compute kernels);
+  3. a device batch of single-instruction kernels for the classes compilers
+     need most (fadd/fmul/fma, compare/select, branches).
