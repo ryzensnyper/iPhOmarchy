@@ -2405,3 +2405,72 @@ checks the dylib's sha256) and the generic runtime are in git.
 0x1bcbb5578 source with modifiers, 0x1bcbb4bbc/4c70/4e00/4f04/4ff0/5218)
 to an operand type. Then cluster encodings into families and turn the common
 ones (ALU, compare/select, texture, varying) into named `G10P.xml` forms.
+
+## Addendum 12 (2026-12-03, night): operand types, registers and special registers from Apple's tables
+
+**Register info.** The AGX2 MCRegisterInfo constructor is 0x1bcbb5820,
+registered by `LLVMInitializeAGX2TargetMC` 0x1bda54900 at Target +0x48. It
+holds:
+
+| | address | contents |
+|---|---|---|
+| register descriptors | 0x1be1db24c | 24 B each |
+| register names | 0x1be1d74d8 | **not stripped** |
+| encodings | 0x1be1f3aac | u16 per register; 2 559 registers |
+| classes | 0x1d93f1aa8 | 32 B each, names at 0x1be1ea714; 47 classes |
+
+* **Registers:** `R<n>` = 2n, `R<n>L/H` = 2n / 2n+1 (half-register units, as
+  Mesa). Tuples (`R0_R1`, …, up to 12) encode as their first register.
+* **Classes:** GPR16 and GPR32 plus their tuples (`GPR32tup2` is the 64-bit
+  address pair), and **SIR32** (special registers).
+* **Special registers:** all 53 names with their hardware numbers, e.g.
+  `SR_TP_IN_GRID_X` = 0x50, the value our device get_sr test used,
+  `SR_LOCAL_X/Y/Z` = 0x30–0x32, `SR_TG_X/Y/Z` = 0–2, `SR_SIMD_ELEM` = 0x34,
+  `SR_BACKFACE` = 0x3e, `SR_CVGMSK` = 0x3c. The full list goes into the local
+  table (`sregs`).
+* **Operand info:** MCInstrDesc +0x28 is a chained pointer to the opcode's
+  MCOperandInfo (8 B: RegClass, Flags, OperandType, Constraints). Type 2 is
+  a register; type 0 (most operands) is an immediate, a flag, or a
+  reg-or-immediate ALU source.
+
+**Operand encoders:**
+
+* `getMachineOpValue` 0x1bcbb4af8: register → `RegEncodingTable[reg]`,
+  immediate → its value.
+* The ALU source encoder 0x1bcbb5578 (MI, idx, …, type codes) builds:
+
+  | bits | contents |
+  |---|---|
+  | 0–7 | register or immediate |
+  | 10 | modifier bit 3 |
+  | 11–13 | type |
+  | 15–17 | modifier bits 6–8 |
+
+  The type is plain, `$` or `^`, chosen from bits 0x20/0x10 of the modifier
+  operand that follows the source; the code values (1/2/3 or 9/10/11) are
+  passed in.
+* G10 encodings place only type bits 11–12: 0 = immediate (for this
+  encoder), 1 = register, 2 = `$` (cache), 3 = `^` (discard). This is Mesa's
+  hint encoding; the device iadd `$r5` decodes as type 2, half-register 10.
+* Bit 10 is not a size bit: the 6-byte iadd's operand is 32-bit with bit 10
+  clear, and bit 10 is set in only 116 of 45 k corpus sources. Source width
+  comes from the register class, or the instruction's for a reg-or-immediate
+  source.
+* The encoders 0x1bcbb4bbc/4c70/4d4c/4e00/4f04/4ff0/5218 produce the same
+  layout with a 4-bit type (registers 9/10/11; a second operand kind 4–7,
+  chosen by bit 8 of a 9-bit index) and value bits 0–9. In the corpus, value
+  bit 9 marks that second kind (`0x1204` = type 2, bit 9, index 4), very
+  likely uniforms. **Unproven**, so it prints as hex.
+
+**Disassembler.** With the local table, `a<opcode>` operands print as
+`rN`/`rNl`/`rNh`, `$r5`/`^r3`, special-register names (`tp_in_grid_x`),
+source immediates (plain numbers), modifiers (`.m3 .m6 .m7 .m8`, bits of
+the modifier operand, meaning unproven), and hex otherwise. Every printed
+operand is checked to parse back to the same value. On ds-g10p, 42 % of
+operands print symbolically; most of the rest are genuine immediates and
+flags. Disasm → asm stays byte-exact on the whole corpus.
+
+**Next:** prove the second source kind (uniforms?) and the modifier bits,
+e.g. by matching the `a4495 … o1=0xc, o2=r2` (store to uniform?) pattern
+against kernels whose uniform layout is known. Then name families: XML
+forms ↔ Apple ids, and siblings with the same field layout.

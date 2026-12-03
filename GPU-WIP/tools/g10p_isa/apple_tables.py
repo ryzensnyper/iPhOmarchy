@@ -38,7 +38,10 @@ BUILDS = {
         desc=0x1d93f2088, nops=0x2039, instbits=0x1be1b1498,
         gbc=0x1bcab45dc, gbc_end=0x1bcb78000,
         jt=0x1bcbace2c, jbase=0x1bcab4750, jlo=0x106, jn=0x1f33,
-        memset=0x1c2d19044),
+        memset=0x1c2d19044, opvalue=0x1bcbb4af8, srcvalue=0x1bcbb5578,
+        # MCRegisterInfo (ctor 0x1bcbb5820): descs, names, encodings, classes
+        regdesc=0x1be1db24c, regstr=0x1be1d74d8, regenc=0x1be1f3aac, nregs=2559,
+        classes=0x1d93f1aa8, classstr=0x1be1ea714, nclasses=47),
 }
 G10_BIT = 29   # TSFlags: valid on G10 (30 = G11, 31 = G12, 32 = G13, 33 = G14)
 
@@ -127,6 +130,7 @@ class Walker:
         paths; the other conditionals fall through (logged in issues)."""
         regs = {'x20': ('opapint',), 'x19': ('instapint',), 'x21': ('mci',)}
         mem = {}
+        self.meta = {}
         fields, issues = [], collections.Counter()
         cur = fn = None
         ncall = 0
@@ -233,6 +237,7 @@ class Walker:
                 elif A[0] == 'inst' and B[0] == 'val':
                     for (k, f, lo, w, at) in _shift(B, sh)[1]:
                         fields.append((_slot(k, f), lo, w, A[1] + at))
+                        self.meta[_slot(k, f)] = (f, k[1] if isinstance(k, tuple) else k)
                     regs[o[0]] = A
                 elif A[0] == 'val' and B[0] == 'val':
                     regs[o[0]] = ('val', A[1] + _shift(B, sh)[1])
@@ -277,6 +282,23 @@ class Walker:
             regs[d] = _val((regs[m2.group(2)][1][0][0], 'regenc', 0, 8, 0))
         else:
             regs.pop(d, None)
+
+
+def _opinfo(m, desc, nops, classes):
+    """(register class name or None, operand type) per MCInst operand."""
+    p = struct.unpack_from('<Q', desc, 0x28)[0] & 0xFFFFFFFFF   # chained fixup
+    out = []
+    for i in range(nops):
+        rc, _flags, typ, _c = struct.unpack('<hBBI', m.read(p + 8 * i, 8))
+        out.append((classes[rc] if 0 <= rc < len(classes) else None, typ))
+    return out
+
+
+def _base_class(names):
+    """GPR16, GPR32, SIR32 or None for the classes an operand takes."""
+    fams = {('SIR32' if n == 'SIR32' else 'GPR32' if n.startswith('GPR32') else
+             'GPR16' if n.startswith('GPR16') else None) for n in names if n}
+    return fams.pop() if len(fams) == 1 else None
 
 
 def _slot(k, f):
@@ -325,6 +347,16 @@ def extract(path):
 
     groups = collections.OrderedDict()
     issues = collections.Counter()
+    meta, opinfo = {}, {}
+    rd = lambda va, f: struct.unpack(f, m.read(va, struct.calcsize(f)))[0]
+    cstr = lambda va: m.read(va, 256).split(b'\0')[0].decode()
+    classes = [cstr(cfg['classstr'] + rd(cfg['classes'] + 32 * i + 16, '<I'))
+               for i in range(cfg['nclasses'])]
+    sregs = {}
+    for r in range(cfg['nregs']):
+        name = cstr(cfg['regstr'] + rd(cfg['regdesc'] + 24 * r, '<I'))
+        if name.startswith('SR_'):
+            sregs[rd(cfg['regenc'] + 2 * r, '<H')] = name[3:].lower()
     for op in range(cfg['nops']):
         e = m.read(cfg['desc'] + 64 * op, 64)
         nops, ndefs, size = struct.unpack_from('<HBB', e, 2)
@@ -343,16 +375,28 @@ def extract(path):
         kind = ts >> 18 & 15
         key = (size, kind, bits, tuple(fields))
         groups.setdefault(key, []).append((op, nops, ndefs))
+        meta.setdefault(key, dict(walker.meta))
+        opinfo.setdefault(key, []).append(_opinfo(m, e, nops, classes))
 
     encodings = []
-    for (size, kind, bits, fields), ops in groups.items():
+    for key, ops in groups.items():
+        size, kind, bits, fields = key
         names = _names(fields)
+        info = opinfo[key]
+        slots = {}
+        for sl, n in names.items():
+            f, idx = meta[key].get(sl, (None, None))
+            enc = ('src' if f == cfg['srcvalue'] else 'value' if f == cfg['opvalue']
+                   else f if isinstance(f, str) else 'custom')
+            rcs = sorted({i[idx][0] for i in info if isinstance(idx, int) and idx < len(i)})
+            slots[n] = dict(key=sl, enc=enc, operand=idx,
+                            rclass=_base_class(rcs), def_=isinstance(idx, int) and idx < ops[0][2])
         encodings.append(dict(
             id='a%d' % ops[0][0], size=size, kind=kind, base='%x' % bits,
             ops=[o for o, _, _ in ops], nops=ops[0][1], ndefs=ops[0][2],
             fields=[[names[s], lo, w, dst] for s, lo, w, dst in fields],
-            slots={names[s]: s for s in names}))
-    return dict(source=dict(file=os.path.basename(path), sha256=sha),
+            slots=slots))
+    return dict(source=dict(file=os.path.basename(path), sha256=sha), sregs=sregs,
                 note='Derived from Apple binary data: local use only, never commit.',
                 issues=dict(issues), encodings=encodings)
 
