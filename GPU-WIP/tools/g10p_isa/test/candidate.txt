@@ -1,0 +1,7 @@
+e2001004             get_sr   r0, thread_in_grid_x, $
+0509040600c03200     load     r1_r2, dr2, r0, i32, xy, a
+c511084101f0f200     store    r2_r3_r4_r5, dr4, 16, f16, xyzw, coherent, b
+0e10038a1100         iadd     r2, 3, $r5
+0e00c6c61100         iadd     r0, ^r3, ^r3
+3801                 wait     b
+8800                 stop_alt

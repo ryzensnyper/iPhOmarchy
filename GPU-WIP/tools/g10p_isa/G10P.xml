@@ -1,0 +1,333 @@
+<!--
+ Copyright 2026 the iPhOmarchy GPU tooling authors
+ SPDX-License-Identifier: MIT
+
+ G10P (Apple A11 "applegpu_g10p") USC ISA description, version 0.
+
+ This file is in the format of Mesa's src/asahi/isa/AGX2.xml (MIT, Valve).
+ The containers, enums and the AGX memory field defines are copied from it;
+ the instruction forms below are the ones established for G10P.
+
+ Evidence levels used in the comments:
+
+   [device-proven]  Ran on the A11 GPU (iPhone 8 Plus, D21) and produced the
+                    expected result. G10P-CDM-RECORD.md, tests 14Lu..14Lz,
+                    2026-12-03. These outrank any corpus statistic.
+
+   [corpus-attested] Seen in Apple's precompiled G10P objects, not run.
+
+   [candidate]      Inferred from the corpus or from the AGX family; the
+                    meaning of at least one field is unverified.
+
+ Bit numbering, operand packing and length selection follow Mesa's isa.py:
+ bit 0 is the low bit of the first 16-bit halfword, and bit N is bit N%8 of
+ byte N/8 (little-endian). Negative bit positions are counted from the end
+ of the instruction.
+
+ Lengths are in bytes. Unlike G13/AGX2, G10P does not use one uniform
+ instruction quantum: the device proved 8-byte memory, 4-byte get_sr and
+ 2-byte wait in the same kernel (HANDOVER.md §2).
+-->
+<isa>
+  <!-- AGX memory layout, copied unchanged: it matches G10P exactly. -->
+  <define dest="memdest1" kind="memory" bit="10:15 40:41 49 52:55"/>
+  <define src="memsrc1" kind="memory" bit="10:15 40:41 49 52:55"/>
+  <define src="membase" kind="membase" bit="16:19 36:39 27"/>
+  <define src="memindex" kind="memindex" bit="20:23 32:35 56:63 24 25"/>
+
+  <define modifier="coherency" bit="44:45" kind="coherent"/>
+  <define modifier="waitgroup" bit="30" kind="group"/>
+
+  <!--
+    G10P 32-bit destination register, stored as the register number (not the
+    16-bit half index): mov/get_sr keep D in bits 9:13.
+    [device-proven]
+  -->
+  <define dest="dest1" kind="dreg" bit="9:13"/>
+
+  <!-- 16-bit half index (2 * register) destination, iadd bits 10:15. -->
+  <define dest="dest16" kind="dreg16" bit="10:15"/>
+
+  <!--
+    G10P source byte: low 6 bits = 16-bit half index, high 2 bits = type.
+    Type 0 is an immediate in the low 6 bits; 1/2/3 are register variants
+    ("hint" in AGX language: none / $ / ^). The register raw value is the
+    16-bit half index (2 * register). [device-proven for type 0 and 1;
+    type 3 from the proven shift-add; the hint names are candidate]
+  -->
+  <encoding name="dreg">
+    <property name="size32"/>
+    <!-- The field holds D (the 32-bit register number); operand() expects a
+         16-bit half index, so shift it left by one. -->
+    <immediate name="reg" bit="0:4" shift="1"/>
+  </encoding>
+
+  <encoding name="dreg16">
+    <property name="size32"/>
+    <immediate name="reg" bit="0:5"/>
+  </encoding>
+
+  <encoding name="iaddsrc">
+    <case>
+      <zero bit="6:7"/>
+      <immediate name="imm" bit="0:5"/>
+    </case>
+
+    <case>
+      <modifier name="hint" kind="hint" bit="6:7"/>
+      <immediate name="reg" bit="0:5"/>
+      <property name="size32"/>
+    </case>
+  </encoding>
+
+  <!-- AGX memory operand encodings, unchanged. -->
+  <encoding name="memory">
+    <immediate name="reg" bit="0:7"/>
+    <modifier name="size32" bit="8"/>
+    <modifier name="mask" bit="9:12"/>
+  </encoding>
+
+  <encoding name="membase">
+    <case>
+      <zero bit="0"/>
+      <immediate name="reg" bit="1:7" shift="1"/>
+      <property name="size64"/>
+      <exact bit="8">0</exact>
+    </case>
+
+    <case>
+      <zero bit="0"/>
+      <immediate name="uniform" bit="1:7" shift="1"/>
+      <property name="size64"/>
+      <exact bit="8">1</exact>
+    </case>
+  </encoding>
+
+  <encoding name="memindex">
+    <case>
+      <zero bit="0 8:16"/>
+      <immediate name="reg" bit="1:7" shift="1"/>
+      <property name="size32"/>
+      <modifier name="zx" bit="17"/>
+    </case>
+
+    <case>
+      <immediate name="imm" bit="0:15" kind="signed"/>
+      <exact bit="16">1</exact>
+      <exact bit="17">0</exact> <!-- sign extend -->
+    </case>
+
+    <case>
+      <immediate name="imm" bit="0:15"/>
+      <exact bit="16">1</exact>
+      <exact bit="17">1</exact> <!-- zero extend -->
+    </case>
+  </encoding>
+
+  <!-- Special registers: same numbering as G13; all proven values marked. -->
+  <enum kind="sr" name="Special registers">
+    <value value="0">threadgroup_in_grid_x</value>
+    <value value="1">threadgroup_in_grid_y</value>
+    <value value="2">threadgroup_in_grid_z</value>
+    <value value="4">threads_per_threadgroup_x</value>
+    <value value="5">threads_per_threadgroup_y</value>
+    <value value="6">threads_per_threadgroup_z</value>
+    <value value="8">dispatch_threads_per_threadgroup_x</value>
+    <value value="9">dispatch_threads_per_threadgroup_y</value>
+    <value value="10">dispatch_threads_per_threadgroup_z</value>
+    <value value="20">core_index</value>
+    <value value="21">vm_slot</value>
+    <value value="48">thread_in_threadgroup_x</value>
+    <value value="49">thread_in_threadgroup_y</value>
+    <value value="50">thread_in_threadgroup_z</value>
+    <value value="51">thread_index_in_threadgroup</value>
+    <value value="52">thread_index_in_simdgroup</value>
+    <value value="53">simdgroup_index_in_threadgroup</value>
+    <value value="80">thread_in_grid_x</value>
+    <value value="81">thread_in_grid_y</value>
+    <value value="82">thread_in_grid_z</value>
+  </enum>
+
+  <enum kind="sr_hint" name="get_sr hint bit">
+    <value value="0" default="true">none</value>
+    <value value="1" display="$">cache</value>
+  </enum>
+
+  <enum kind="hint" name="Register hint">
+    <value value="1" default="true">none</value>
+    <value value="2" display="$">cache</value>
+    <value value="3" display="^">discard</value>
+  </enum>
+
+  <enum kind="coherent" name="Cache coherency control">
+    <value value="0" default="true">incoherent</value>
+    <value value="1">coherent1</value>
+    <value value="2">coherent2</value>
+    <value value="3">coherent</value>
+  </enum>
+
+  <enum kind="group" name="Wait group">
+    <value value="0">a</value>
+    <value value="1">b</value>
+  </enum>
+
+  <enum kind="shift" name="Shift">
+    <value value="0"></value>
+    <value value="1">lsl 1</value>
+    <value value="2">lsl 2</value>
+    <value value="3">lsl 3</value>
+  </enum>
+
+  <enum kind="format" name="Format">
+    <value value="0">i8</value>
+    <value value="1">i16</value>
+    <value value="2">i32</value>
+    <value value="3">f16</value>
+    <value value="4">u8norm</value>
+    <value value="5">s8norm</value>
+    <value value="6">u16norm</value>
+    <value value="7">s16norm</value>
+    <value value="8">rgb10a2</value>
+    <value value="10">srgba8</value>
+    <value value="12">rg11b10f</value>
+    <value value="13">rgb9e5</value>
+  </enum>
+
+  <enum kind="mask" name="Channel write mask">
+    <value value="0">none</value>
+    <value value="1">x</value>
+    <value value="2">y</value>
+    <value value="3">xy</value>
+    <value value="4">z</value>
+    <value value="5">xz</value>
+    <value value="6">yz</value>
+    <value value="7">xyz</value>
+    <value value="8">w</value>
+    <value value="9">xw</value>
+    <value value="10">yw</value>
+    <value value="11">xyw</value>
+    <value value="12">zw</value>
+    <value value="13">xzw</value>
+    <value value="14">yzw</value>
+    <value value="15">xyzw</value>
+  </enum>
+
+  <!--
+    d2 move: rD = imm32. Halfword 0 = 0x01d2 | D << 9, then the immediate
+    little-endian. 6 bytes. [device-proven, 14Lr..14Lz]
+  -->
+  <ins name="mov_imm" length="6" display="mov">
+    <exact bit="0:8 15">0111010010</exact>
+    <zero bit="14"/>
+    <dest1/>
+    <immediate name="imm" bit="16:47"/>
+  </ins>
+
+  <!--
+    get_sr: rD = SR. Halfword 0 = 0x0062 | D << 9 (bit 7 is a hint Apple also
+    sets: 0xe2). Halfword 1 = SR[5:0] | SR[7:6] << 10. 4 bytes.
+    [device-proven, 14Lu; bit 7 corpus-attested]
+  -->
+  <ins name="get_sr" length="4" display="get_sr">
+    <exact bit="0:6 15">01100010</exact>
+    <zero bit="8 14 22:25 28:31"/>
+    <dest1/>
+    <modifier name="sr" kind="sr" bit="16:21 26:27"/>
+    <modifier name="hint" kind="sr_hint" bit="7"/>
+  </ins>
+
+  <!--
+    load: rD = [rB:rB+1 + rO * element_size]. AGX memory fields, proven:
+    opcode 0x05, bit 26 set, bit 46 and the long-length bit 47 set,
+    byte 6 = 0x12 (32-bit, mask x), data/base/index in 16-bit halves,
+    Ot (bit 24) clear = register offset scaled by the element size.
+    8 bytes. [device-proven, 14Lx/14Ly/14Lz]
+  -->
+  <ins name="load" length="8" display="load">
+    <exact bit="0:6">0000101</exact>
+    <exact bit="26 46 47">111</exact>
+    <zero bit="27"/>
+    <memdest1/>
+    <membase/>
+    <memindex/>
+    <modifier name="shift" bit="42:43" kind="shift"/>
+    <modifier name="format" bit="7:9 48" kind="format"/>
+    <modifier name="mask" kind="mask" bit="52:55"/>
+    <coherency/>
+    <waitgroup/>
+  </ins>
+
+  <!--
+    store: [rB:rB+1 + rO * element_size] = rS. As load, opcode 0x45, but
+    bit 26 clear and byte 5 = 0xd0 (coherency field = 1). The proven bytes
+    are 8; whether a 6-byte short form exists is open.
+    [device-proven, 14Lx/14Lz]
+  -->
+  <ins name="store" length="8" display="store">
+    <exact bit="0:6">1000101</exact>
+    <zero bit="26 27"/>
+    <exact bit="46 47">11</exact>
+    <memsrc1/>
+    <membase/>
+    <memindex/>
+    <modifier name="shift" bit="42:43" kind="shift"/>
+    <modifier name="format" bit="7:9 48" kind="format"/>
+    <modifier name="mask" kind="mask" bit="52:55"/>
+    <coherency/>
+    <waitgroup/>
+  </ins>
+
+  <!--
+    iadd: rD = srcA + srcB. Halfword 0 = 0x000e | (2D) << 10, bit 9 clear.
+    Source A is byte 2, source B byte 3 (layout above). Halfword 2 = 0x0011
+    for a plain add. 6 bytes. [device-proven, 14Lx/14Lz]
+
+    The modifier word 0x0011 and the source-byte type bits are not fully
+    decoded: only this exact combination is proven.
+  -->
+  <ins name="iadd" length="6" display="iadd">
+    <exact bit="0:3">1110</exact>
+    <zero bit="4:9"/>
+    <dest16/>
+    <src kind="iaddsrc" bit="16:23"/>
+    <src kind="iaddsrc" bit="24:31"/>
+    <exact bit="32:47">0000000000010001</exact>
+  </ins>
+
+  <!--
+    Shift-add: rD = rS + (rS << 1). Halfword 0 = 0x020e | (2D) << 10 (bit 9
+    set), sources 0xc0|2S, halfword 2 = 0x0115 (shift by 1). 6 bytes.
+    Apple's passthrough_vertex uses the same form. [device-proven, 14Lz]
+  -->
+  <ins name="iadd_shl1" length="6" display="shiftadd">
+    <exact bit="0:3">1110</exact>
+    <exact bit="9">1</exact>
+    <zero bit="4:8"/>
+    <dest16/>
+    <src kind="iaddsrc" bit="16:23"/>
+    <src kind="iaddsrc" bit="24:31"/>
+    <exact bit="32:47">0000000100010101</exact>
+  </ins>
+
+  <!-- Wait: 0x0038. [device-proven; same encoding as AGX2] -->
+  <ins name="wait" length="2" display="wait">
+    <exact bit="0:7">00111000</exact>
+    <modifier name="group" kind="group" bit="8"/>
+  </ins>
+
+  <!-- Stop. 0x0108 is the device-proven G10P ending; 0x0088 is G13's. -->
+  <group name="stop" length="2">
+    <exact bit="0:15">opcode</exact>
+
+    <ins name="stop" opcode="0000000100001000"/>
+    <ins name="stop_alt" opcode="0000000010001000"/>
+  </group>
+
+  <!--
+    NOT YET MODELLED (see HANDOVER.md §4): Apple's 12-byte kernel ending
+    (00de 0000 0080 / 0141 8000 / stop), the branch forms, the rest of the
+    iadd/imad/fadd/fmul family, 64-bit and 16-bit ALU forms, threadgroup
+    memory, barriers, atomics and texture/sampler instructions. Unknown
+    16-bit words decode as ".hword 0xNNNN" so that the walker still advances.
+  -->
+</isa>

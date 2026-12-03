@@ -1,0 +1,19 @@
+d20100000000         mov      r0, 0
+d20711000000         mov      r3, 17
+d23fffffffff         mov      r31, 4294967295
+d20500000020         mov      r2, 536870912
+62001004             get_sr   r0, thread_in_grid_x
+62081104             get_sr   r4, thread_in_grid_y
+62041500             get_sr   r2, vm_slot
+0509040400c01200     load     r1, dr2, r0.sx, i32, x, a
+45090c0000d01200     store    r1, dr6, r0.sx, i32, x, coherent1, a
+4509080000d01200     store    r1, dr4, r0.sx, i32, x, coherent1, a
+0e0801421100         iadd     r1, 1, r1
+0e0ac2c21501         shiftadd r1, ^r1, ^r1
+3800                 wait     a
+0801                 stop
+de00                 .hword 0x00de
+0000                 .hword 0x0000
+8000                 .hword 0x0080
+4101                 .hword 0x0141
+0080                 .hword 0x8000
