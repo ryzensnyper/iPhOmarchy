@@ -155,6 +155,15 @@ def _pack_operand_value(kind, token, ctx):
                         v = _deposit_bits(v, case.kind.bits.ranges, imm & 0xffff)
                         return case, v
                 raise AsmError('no immediate memindex case')
+        elif kind == 'membase' and re.fullmatch(r'd?u\d+', token):
+            # A uniform base (membase bit 8 = 1, instruction bit 27), printed
+            # by the decoder as duN: a 64-bit uniform pair.
+            un = int(token.lstrip('du'))
+            case = next(c for c in enc.cases
+                        if c.kind is not None and c.kind.name == 'uniform')
+            v = _deposit_bits(case.exact.value, case.kind.bits.ranges,
+                              (2 * un) >> case.kind.shift)
+            return case, v
         else:
             hint, nums, suffixes = _reg_numbers(token, allow_d=True)
             if kind == 'memory':

@@ -268,7 +268,6 @@
   <ins name="load" length="8" display="load">
     <exact bit="0:6">0000101</exact>
     <exact bit="26 46 47">111</exact>
-    <zero bit="27"/>
     <memdest1/>
     <membase/>
     <memindex/>
@@ -287,7 +286,7 @@
   -->
   <ins name="store" length="8" display="store">
     <exact bit="0:6">1000101</exact>
-    <zero bit="26 27"/>
+    <zero bit="26"/>
     <exact bit="46 47">11</exact>
     <memsrc1/>
     <membase/>

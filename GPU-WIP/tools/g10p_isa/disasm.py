@@ -164,8 +164,16 @@ def decode_one(raw_in):
     srcs = [map_op(s.bits.extract(raw), s.kind, raw, instr, s.bits.size())
             for s in instr.sources]
 
+    # An operand the XML cannot express (no matching case, or an empty
+    # register list such as mask = 0) would shift the operand slots and the
+    # text would not reassemble: keep such a unit as raw words instead.
+    if any(x is None or str(x) == '' for x in srcs) or \
+            any(x is not None and str(x) == '' for x in dests):
+        words = lengths.words_of(raw_in, length)
+        return length, '.hword ' + ', '.join(f'0x{w:04x}' for w in words), []
+
     dests = ['_' if x is None else str(x) for x in dests]
-    srcs = [str(x) for x in srcs if x is not None]
+    srcs = [str(x) for x in srcs]
     imms = [str(x) for x in imms if x is not None]
     mods = [str(x) for x in mods if x not in (None, '')]
     end = ', '.join(dests + srcs + imms + mods)
