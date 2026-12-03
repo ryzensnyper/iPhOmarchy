@@ -65,7 +65,7 @@ def _mods(meta):
     return _MODS if meta.get('enc') == 'src' else _CMODS.get(meta.get('fn'), ())
 
 
-# Device-proven meanings (probe rounds 1-3, 2026-12-04, KB Addenda 14-15).
+# Device-proven meanings (probe rounds 1-4, 2026-12-04, KB Addenda 14-16).
 # Printed as a trailing comment only; the a<N> text stays the source of truth.
 PROVEN = {
     'a934': 'fadd.sat a, b', 'a1135': 'ffma.sat a, b, c',
@@ -78,6 +78,8 @@ PROVEN = {
     'a1789': 'fcmpsel.{c} a, b ? c : d', 'a3408': 'icmpsel.{c} a, b ? c : d',
     'a1788': 'fcmpsel.{c}?', 'a1790': 'fcmpsel.{c}?',
     'a814': 'fadd16', 'a906': 'fmul16', 'a846': 'ffma16',
+    'a2311': 'if_icmp.{c:o2} a, b (r0 = exec counter)',
+    'a2274': 'else_icmp.{c:o2} a, imm', 'a628': 'pop_exec',
     'a3401': 'icmpsel (cond?)', 'a3402': 'icmpsel (cond?)', 'a3403': 'icmpsel (cond?)',
     'a3404': 'icmpsel (cond?)', 'a3405': 'icmpsel (cond?)', 'a3406': 'icmpsel (cond?)',
     'a3407': 'icmpsel (cond?)',
@@ -259,9 +261,10 @@ def text(b):
     if e.id not in PROVEN:
         return t
     name = PROVEN[e.id]
-    if '{c}' in name:      # condition in ounk (probe round 3, same as G13)
-        conds = _FCOND if name.startswith('f') else _ICOND
-        name = name.replace('{c}', conds.get(vals.get('ounk', 0), 'c%d' % vals.get('ounk', 0)))
+    for tag, slot in (('{c}', 'ounk'), ('{c:o2}', 'o2')):   # condition (rounds 3-4, G13 codes)
+        if tag in name:
+            conds = _FCOND if name.startswith('f') else _ICOND
+            name = name.replace(tag, conds.get(vals.get(slot, 0), 'c%d' % vals.get(slot, 0)))
     return t + f'    # {name}'
 
 

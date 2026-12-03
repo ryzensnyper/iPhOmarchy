@@ -2607,3 +2607,32 @@ exec-mask ops. Its pairing (push/pop) is next, from corpus sequences.
 
 The disassembler names the conditions from the field
 (`# icmpsel.slt a, b ? c : d`) and the fp16 ops.
+
+## Addendum 16 (2026-12-04): probe round 4: exec-mask if / else / pop
+
+6 jobs, 32 threads each, all fences signalled, no kernel errors, 32.5 →
+32.6 °C (log `round4-2026-12-04.txt`). Each kernel: r4 = thread id,
+r0 = 0, the op(s), a store of 0x1111 to slot tid, `de00 0000 8000`, then a
+store of 0x2222 to slot 32 + tid.
+
+| sequence | threads storing after the ops | after the pop |
+|---|---|---|
+| a2311 tid ult 16 | 0–15 | all 32 |
+| a2311 tid slt 8 | 0–7 | all 32 |
+| a2311 tid eq 3 | 3 | all 32 |
+| a2311 tid ult 16; a2274 tid eq 0 | none | all 32 |
+| a2311 tid ult 16; a2274 tid ugt 0 | 16–31 | all 32 |
+| a2274 tid ugt 0 alone | none | all 32 |
+
+* **a2311 (0x1e family, `1e00 …`) = if_icmp**: o0 = the exec counter
+  (r0, as in every Apple kernel), o3/o5 = the compared sources, o2 = the
+  integer condition (G13 codes), o7 = 1 (nesting depth, as Apple uses).
+  It is the bounds check at the top of Apple's compute kernels
+  (`mov r0, 0; if_icmp.ult tid, limit; jmp_exec_none end`).
+* **a2274 (0x5e) = else_icmp**: activates the threads the matching if
+  turned off, where its own condition holds; it turns off those that were
+  active. Alone (nothing pushed) it turns everything off: round 3's result.
+* **a628 (`de00 0000 8000`) = pop_exec**: restores all threads. This is the
+  "Apple ending" our proven kernels have always used.
+* The disassembler prints `# if_icmp.ult a, b`, `# else_icmp.…`,
+  `# pop_exec`.
