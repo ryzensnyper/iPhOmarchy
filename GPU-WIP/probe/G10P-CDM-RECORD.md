@@ -1989,3 +1989,25 @@ also has the preflush:
   low bits** (the firmware only sends `0x27`).
 - Round stopped there (a hang + 36.5 C); the 14Lt dump and record-count tests
   didn't run.
+
+### 16:47-16:55 register dump round (same boot, 35.6-36.0 C, no hang, no errors)
+
+`gpu-shader14.sh` now counts kernel errors from its own run marker only (the
+16:40 firmware crash made every later run "stop: errors").
+
+**Store data field** (bits 9..15 of the first halfword), from the
+`14lt2` dump with field = h for h = 0, 1, 4..31:
+- fields 8 and 10 both stored the slot's own address (r1.lo), 12 and 14 both
+  stored 0 (r1.hi); 4/6, 16/18, 20/22, 24/26 and 28/30 matched in pairs.
+- **The data register is bits 11..15, counted in 32-bit halves like d2's D**
+  (r0.lo = 0, r0.hi = 1, r1.lo = 2, …). Bit 9 set gave 2-byte stores (a size
+  or 16-bit flag); bit 10 not yet tested.
+
+**Register contents at entry** (`14lt3` `c13d1f54a3446777`, all halves
+0..31 = r0..r15 except r1): **all noise**, uninitialised SRAM. The same job
+slot after a fresh load and after a runtime suspend gives nearly the same
+pattern with a few bits flipped. With CDM record words 2..7 set to 2 one at
+a time, all jobs completed and nothing changed deterministically.
+**r0..r15 hold no preloaded thread or group IDs** in this setup. They come
+from somewhere else: a special-register read (A11 opcode unknown; no
+G13-style 0x72 in the census) or a USC/PDS setup step we don't do yet.
