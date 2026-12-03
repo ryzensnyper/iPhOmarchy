@@ -1846,3 +1846,38 @@ same register reason (loads use A = 4 with bit 26 set = r4:r5, honest).
   completion path).
 - Device: Lr variants (other offsets, several stores, 64-bit loads through
   r1), then a real compute kernel.
+
+### How Apple's firmware sends the write-out bit (offline, 12-03 ~16:40)
+
+Bit 0x40 is in the per-context cache command `ctx << 24 | id << 16 | 0x1c0`
+(fw `0x6772`), issued from the retirement walk `0x65f6` (callers `0x345e`,
+`0x7dec`, `0xcbe8`, each after a ring read index advances and when the
+queue's `+0x7c` or `+0x50` is set). For each context state on the queue's
+list it reads three bitmasks with 4-word arrays after them:
+
+| ctx state | meaning |
+|---|---|
+| `+0x04` | context id (our `CTX_ID` = 1) → bits 16..21 |
+| `+0x20` | MMU context → bits 24+ |
+| `+0x24` / `+0x28[4]` | mask A + per-bit words |
+| `+0x38` / `+0x3c[4]` | mask B + per-bit words |
+| `+0x4c` / `+0x50[4]` | mask C + per-bit words |
+
+If any mask is non-zero it writes the command, polls `+0x18038`, clears the
+masks and their words, and cleans the context state's lines from the
+firmware's cache. All three are 0 for us, so it never runs.
+
+Mask C is set in `0x7b9e` (fw `0x7e6a`), the handler in record 4 of the
+five-engine ops table at `0x2f870` (16-byte records {?, ?, handler, 0};
+handlers `0x73e3`, `0x7a9d`, `0x7a97`, `0x7aa3`, `0x7b9f`; we submit on engine
+2). It does this for a record whose `+0` type is **7 or 9**:
+`ctx = [r+0xc]`, `ctx+0x20 = [r+0x10]`, `ctx+0x50[bit] = r+0x24`,
+`ctx+0x4c |= 1 << [r+0x34]`. So Apple probably sends a separate type 7/9
+command (engine 4) after work that writes memory, and the write-out happens
+when it retires.
+
+**Next device check (cheap, no build needed):** `-f 0x101c0` (ctx 0, id 1,
+the firmware's exact form) and `-f 0x1c0`, `-f 0x40` with 14Lr: does the
+per-context form write the store out like 0x47? If so, a driver can send
+`ctx<<24 | id<<16 | 0x1c0` after each job (as the firmware would) until the
+type 7/9 command is understood.
