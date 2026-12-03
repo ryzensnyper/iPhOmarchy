@@ -1768,3 +1768,37 @@ Built (`291c409d7efa`, `powervr-14cc.ko` sha `51d1e9700127eec0`):
    at +0x800?
 5. Bisect on Le, one per run: `-f 0x47`, `0x87`, `0x107`, `0x207`, `0x407` (`-n -r`).
 6. Last (may hang): `-f 0x7ff -r Le` without `-n`: fault register = full VA.
+
+### 15:57 boot (our kernel via orchard run; 14cc; 33.8 → 34.6 C; no errors, no hang)
+
+Load, null, z, 14b OK. Job numbers restart at 1 after each runtime suspend.
+
+| step | run | result |
+|---|---|---|
+| 2 | `-c -n -r Le Lf Li` | CDM buffer untouched (0 words); targets unchanged; dummy unchanged |
+| 3 | `-c -f 0x7ff -n -r Le Lf` | Le job 1 → dummy +0x3cf8, Lf job 2 → +0xa2c: **CDM buffer changes nothing** |
+| 4 | `-f 0x7ff -n -r Le Le Lf Lf Lh` | jobs 1-5 → +0x3cf8, +0x82c, +0x1b8c, +0xf08, +0x2974 (Lh too) |
+| 5 | Le with `-f 0x47/0x87/0x107/0x207/0x407` | **only 0x47 writes out** (+0x3ef8); 0x80, 0x100, 0x200, 0x400 do nothing |
+| 6 | `-f 0x47 -r Le`, no -n | **write fault at `0xb9b78afcc0`**, context 0, requester 0x11, level 2; no hang |
+
+- **Cache command bit 0x40 writes held USC stores out.** The firmware never
+  sends it except inside 0x7ff (crash/dump path).
+- The address it writes to is `0xb9b78afcf8`, which is in the **register-noise
+  family** of the 12-02 load faults (`0xb9b78efec0`, `0xbdb7cafec0`,
+  `0xadb7cafcc0`, …: uninitialised register SRAM). The offset follows the job
+  (a different register slot), not the target. So **the store's base isn't
+  r4:r5**: it reads a register our moves never write. 14Y2 "worked" because
+  every register held the target. Li's completion can't tell this apart: its
+  `if` may test all of r0, and the fill `0x5a5a0000` is non-zero.
+- The CDM context buffer (`+0x14020`) isn't involved.
+
+Built (`a3a3e96f26a6` local DEBUG, `powervr-14tag.ko` sha `40c2748e64684f8e`, same
+kernel, so no reboot needed):
+- **14Ll:** every pair rk:rk+1 (k = 0..15) = `0x1108000000 + k*0x200`
+  (unmapped), r0 = marker (pair 0 → +0x2e14), gap, store, Apple's ending;
+  two register chunks. With `-f 0x47 -n` the dummy offset names the base pair.
+- **14Lm:** every pair = data-page target `0x203000` (host prefill
+  `0x5a5a5a5a`). With `-f 0x47`, the host should see `0xc0ffee14` in RAM.
+
+Next (same boot, needs a go): swap in 14tag; `-f 0x47 -n -r Ll Ll Lm`, then
+`-f 0x47 -r Lm` without -n.
