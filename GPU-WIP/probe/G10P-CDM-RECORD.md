@@ -1741,3 +1741,30 @@ What it shows:
 2. Bit bisect on Le: `-f 0x47`, `0x87`, `0x107`, `0x207`, `0x407` (one per run).
 3. Last (may hang): `-f 0x7ff -r Le` **without -n**: the wrong-VA write
    then faults, and the dump's fault register gives the full VA.
+
+### Upstream check and the CDM context buffer (offline, 12-03 ~15:45)
+
+Nothing new upstream for the A11 GPU: gpu#19 (ID/power probe) and tools#120
+(firmware extraction step) only. Henrik's A12 `drm/agx` (linux#99, #105,
+#114, #115, #117) runs compute jobs whose stores reach memory. Its
+`agx_fw_run()` differs from ours in one per-job field we know: the compute
+command's args (`cmd+0x70`, RGX `+0x14020`) are "a zeroed scratch page mapped
+in that context" (`agx_vm.c`: `vm->scratch` at `kernel_start`). We pass 0;
+Apple passes a 0x50-byte CDM context buffer. A 0 base would also fit the
+0x7ff result: the marker landed at small, unmapped offsets.
+
+Built (`291c409d7efa`, `powervr-14cc.ko` sha `51d1e9700127eec0`):
+`g10p_cdm_ctx=1` maps a zeroed page at GPU VA `0x1110000000`, passes it in
+`+0x14020` for shader jobs and prints non-zero words in it afterwards.
+`gpu-shader-seq.sh -c` sets it (first option, before `-f`).
+
+**Next boot plan** (the 0.4.8 install means a boot of our kernel via
+`orchard run` from DFU):
+1. load; null; 14b.
+2. `-c -n -r Le Lf Li`: the CDM buffer alone. Does a target or the buffer show
+   the marker?
+3. `-c -f 0x7ff -n -r Le Lf`: with the write-out. Does it now land right?
+4. `-f 0x7ff -n -r Le Le Lf Lf Lh`: are the wrong offsets repeatable? Lh lands
+   at +0x800?
+5. Bisect on Le, one per run: `-f 0x47`, `0x87`, `0x107`, `0x207`, `0x407` (`-n -r`).
+6. Last (may hang): `-f 0x7ff -r Le` without `-n`: fault register = full VA.
