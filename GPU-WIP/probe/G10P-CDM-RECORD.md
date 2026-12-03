@@ -1663,3 +1663,45 @@ OrchardLinux/gpu `cad1e28`, OrchardLinux/linux `main` (drm/agx A12 driver).
    A10's Finalize skipped its CDM stop when a microsequence argument flag
    was set. Does our microsequence (SKU 0x29/0x101/0x2a) take the flush path?
 2. Find whether `0xf`'s bits cover the USC/compute unit (A9: `0x10` = compute).
+
+## FinalizeCompute's cache command, and a host flush test (offline, 12-03 ~11:00)
+
+**1. FinalizeCompute (fw `0xee48`) flush condition.** It writes
+`+0x18030 = 0xf` and polls `+0x18038` bit 0 (or abort `[0x5d540+0x34]`).
+It skips that and jumps to `0xf892` in two cases:
+- `[units + idx*24 + 0xc] == 3`. StartCompute leaves 1 there during a job.
+- the word its argument `+0x24` points to is non-zero. That's the record's
+  `+0x28` = our `CMD_SKIP`, which is 0.
+
+So the `0xf` command does run for our jobs. After it, if
+`[unit + 8] == 1`, it clears bit 5 of RGX `+0x11f00` (= `0x11890 + 0x670`;
+A9's preamble wrote `0x11f00 = 1`). Since phase 1's Lk read Le's marker
+several jobs later, **`0xf` neither writes back nor drops the cache the USC
+stores go into.**
+
+**2. Every `+0x18030` value** (three newly found):
+
+| value | where | when |
+|---|---|---|
+| `0xf` = 7 + **0x08** | `0xeeae` | FinalizeCompute, every job |
+| `0x17` = 7 + **0x10** | `0x455c`, `0xe676` | context save (after a register save) |
+| `0x27` = 7 + **0x20** | `0xf08e`, `0xf292` | **StartCompute**: when RGX `+0x16058` bit 0 is set, and on a resume path |
+| `0x7ff` | `0x162a4` | crash/dump path (all bits) |
+| `ctx<<24 \| …1c0/3c0/280` | `0x6776`, `0x10916`, `0x161fe`, `0x19ebe` | per-context (TLB) |
+
+The low `0x7` is common, plus one selector bit 3, 4 or 5. A9/A10 used
+bits 1:0 operation and bits 4:2 unit, with 0x10 = compute. Here the unit
+holding USC data is most likely 0x10 or 0x20. The firmware never sends
+either at the end of a job.
+
+**3. Built** (`706b10ea3ed8`, `powervr-14hf.ko` sha `7afb78afeb3940bd`):
+- `g10p_host_flush=CMD`: after a job completes (Fender up), the host writes
+  CMD to `+0x18030`, polls `+0x18038` bit 0 for up to 10 ms, and prints
+  `host flush <mode>: cmd, status before -> after`. Only then does it read
+  the targets.
+- `gpu-shader-seq.sh -f CMD` sets it and re-sets it after recovery.
+
+**Next boot (needs a go):** load; null; 14b; then, one `-f` per run:
+`-f 0x17 -n -r Le Lf`, `-f 0x27 -n -r Le Lf`, `-f 0x7ff -n -r Le Lf`. A target
+showing the marker (`0xc0ffee14`) names the command. A "NOT DONE" status or
+a hang at the next job means that command wedges the GPU: recover and go on.
