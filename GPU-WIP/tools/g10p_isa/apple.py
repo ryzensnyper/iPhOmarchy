@@ -80,7 +80,7 @@ def _mods(meta):
     return _MODS if meta.get('enc') == 'src' else _CMODS.get(meta.get('fn'), ())
 
 
-# Device-proven meanings (probe rounds 1-6, 2026-12-04, KB Addenda 14-18).
+# Device-proven meanings (probe rounds 1-9, 2026-12-04, KB Addenda 14-20).
 # Printed as a trailing comment only; the a<N> text stays the source of truth.
 PROVEN = {
     'a934': 'fadd.sat a, b', 'a1135': 'ffma.sat a, b, c',
@@ -101,6 +101,9 @@ PROVEN = {
     'a1745': 'rcp', 'a1746': 'rcp (f16 source)', 'a1769': 'rsqrt',
     'a1501': 'log2', 'a1087': 'exp2', 'a962': 'f32 -> f16 (fadd -0.0?)',
     'a921': 'fcmpsel16.{c} a, b ? c : d', 'a2174': 'iadd16', 'a313': 'and16 a, imm',
+    'a953': 'fadd (a, b16)', 'a1657': 'fmul (a16, b) -> 16', 'a1226': 'ffma (a16, b, c16) -> 16',
+    'a1806': 'fcmpsel.{c} (16-bit compare) a, b ? c : d', 'a3965': 'mov16 imm',
+    'a7992': 'shr16 / extr16 (0:a) >> imm', 'a826': 'else_fcmp.{c:o2} a, b',
     'a3401': 'icmpsel (cond?)', 'a3402': 'icmpsel (cond?)', 'a3403': 'icmpsel (cond?)',
     'a3404': 'icmpsel (cond?)', 'a3405': 'icmpsel (cond?)', 'a3406': 'icmpsel (cond?)',
     'a3407': 'icmpsel (cond?)',
@@ -293,7 +296,7 @@ def text(b):
     name = PROVEN[e.id]
     for tag, slot in (('{c}', 'ounk'), ('{c:o2}', 'o2')):   # condition (rounds 3-4, G13 codes)
         if tag in name:
-            conds = _FCOND if name.startswith('f') else _ICOND
+            conds = _FCOND if 'fcmp' in name else _ICOND
             name = name.replace(tag, conds.get(vals.get(slot, 0), 'c%d' % vals.get(slot, 0)))
     return t + f'    # {name}'
 

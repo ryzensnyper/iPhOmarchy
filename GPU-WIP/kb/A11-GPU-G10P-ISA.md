@@ -2724,3 +2724,26 @@ with o4 = 0x30/0x40/0x48/0xa0/0x20/0x00 gave unrelated values (−4.2e−17,
 1.1e−19, …). That fits a uniform-register read (never set by our harness),
 i.e. Addendum 13's "uniform" kind. 32-bit float constants therefore come
 from uniforms or 32-bit movs, as in the corpus (`d2 … mov`).
+
+## Addendum 20 (2026-12-04): probe rounds 8–9: mixed precision, mov16, else_fcmp
+
+Round 8: 4 jobs; round 9: 3 jobs. All fences signalled, no kernel errors,
+33.8 → 34.2 °C (logs `round8/9-2026-12-04.txt`). Between rounds 7 and 8 the
+phone suspended for 158 s, because sleep is unmasked after each round. It
+wasn't a reset: uptime was unchanged and the kernel log was clean. Sleep now
+stays masked for the whole session.
+
+| encoding (group) | results | meaning |
+|---|---|---|
+| a953 (0x0a) | .25 + h.5 = .75; 3 + h(−.5) = 2.5 | **fadd** fp32 + fp16 → fp32 (no sat) |
+| a1657 (0x4a) | h.25 · .5 = h.125; h1.5 · 2.5 = h3.75 | **fmul** fp16 × fp32 → fp16 |
+| a1226 (0x4a) | h.25 · .5 + h.125 = h.25; 1.5 · 2.5 + 4 = h7.75 | **ffma** mixed → fp16 |
+| a1806 (0x1a) | fp16 2.5 == 2.5 → c; 1.5 == 2.5 → d | **fcmpsel**, 16-bit compare, 32-bit select |
+| a3965 (0x12, `92 …`) | r7l = 0x1234; r7h = 0xabcd (other half kept) | **mov16 immediate** |
+| a7992 (0x6e) | (0 : 3) >> 1 = 1; >> 8 = 0 | 16-bit shift right / extr (which one is open) |
+| a826 (0x26) | after `if tid < 16`: 0.0 == 0.0 → threads 16–31; 1.5 lt 2.5 → 16–31; 2.5 lt 1.5 → none. Alone: none | **else_fcmp** (o2 = float condition) |
+
+* Apple's frequent `a826 o3=0.0f, o5=0.0f, o2=eq` (28 k in the corpus) is an
+  unconditional `else`.
+* With rounds 1–9, **65.7 %** of all corpus units are device-named. The
+  XML forms (load/store/wait/mov/stop) come on top of that.
