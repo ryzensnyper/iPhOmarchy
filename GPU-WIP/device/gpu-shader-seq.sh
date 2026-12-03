@@ -32,7 +32,8 @@ for m in "$@"; do
 	grep -E "shader $c job|data page target|shader $c[0-9]*: va|dump $c: (fault|mmu|serv)|shader $c: dummy page|host flush $c|shader $c: CDM context" "/run/t/14$m.out" | cut -c15-250
 	grep "^oops" "/run/t/14$m.out"
 	if ! grep -q "^oops: 0" "/run/t/14$m.out"; then echo "stop: errors"; exit 1; fi
-	if ! grep -q "shader $c job [0-9]*: 0," "/run/t/14$m.out"; then
+	# the log tail overlaps earlier jobs: judge this mode by its last job line
+	if ! grep "shader $c job [0-9]*:" "/run/t/14$m.out" | tail -1 | grep -q ": 0,"; then
 		if [ "$rec" = 0 ] || [ "$left" = 0 ]; then echo "stop: 14$m did not complete"; exit 1; fi
 		echo "14$m did not complete: recovering"
 		left=$((left - 1))

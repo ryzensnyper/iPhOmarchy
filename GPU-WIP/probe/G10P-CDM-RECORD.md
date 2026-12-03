@@ -1802,3 +1802,47 @@ kernel, so no reboot needed):
 
 Next (same boot, needs a go): swap in 14tag; `-f 0x47 -n -r Ll Ll Lm`, then
 `-f 0x47 -r Lm` without -n.
+
+## FIRST HOST-VISIBLE SHADER STORE (same boot, 12-03 16:05-16:25)
+
+No reboot: each test was a module swap on the 15:57 boot. One hang (a write
+fault blocks the next job), and `gpu-recover.sh` cleared it (RECOVERED). The
+battery climbed 34.1 → 36.5 C, so the session stopped at the start limit.
+No kernel errors.
+
+| test | registers | write-out | result |
+|---|---|---|---|
+| 14Ll ×2 | pair k = unmapped + k·0x200 | `-f 0x47 -n` | dummy **+0x10** (= a pair's high word 0x11): low word from an odd register |
+| 14Lm | every pair = target | `-f 0x47 -n` | dummy +0x0 (odd regs = 0) |
+| 14Ln ×2 | rN = N·0x100 + 0x40 | `-f 0x47 -n` | dummy **+0x140 → r1** (first run: no write seen, probably late) |
+| 14Lo | Ln, r1:r2 = target | `-f 0x47`, no -n | **fault `0x3000203000`**: low word right, bits 32..39 = 0x30 |
+| 14Lp ×2 | r1:r2 = target, rest 0 | `-f 0x47` | **fault `0x4a00203000`**: the high bits aren't r2 or any tagged register |
+| 14Lp | same | none | job **timed out**: the latched fault blocks the next job → recovered by reload |
+| 14F/14G/14I | uniform base u0:u1 / r2:r3 64-bit | `-f 0x47 -n` | dummy +0x100c / +0x100c / +0x1b0c (wrong) |
+| **14Lr** | Lp + **r1 by the 64-bit move `d2 07`** (bit 8 set, odd D = 3) | `-f 0x47` | **data-page target = `0xc0ffee14`**, no fault |
+| 14Lr | same | none | target stays `0x5a5a5a5a` |
+
+**So a G10P shader store needs both:**
+1. **Address in r1 as a 64-bit value.** Our `device_store` encoding
+   (`45 01 04 01 00 d0 12 00`) takes its address from r1, which acts as a
+   64-bit register: the 32-bit `d2 01|D<<9` move writes only its low half and
+   leaves the upper half as power-on noise (VA bits 32..39). `d2 07`
+   (64-bit, D = 3) zero-extends. How "A = 4" maps to r1 is still to be decoded.
+2. **Write-out: RGX `+0x18030` cache command with bit 0x40** (we send 0x47)
+   after the job. Without it the store stays on the GPU. FinalizeCompute's
+   0xf doesn't include it.
+
+Every store result before this (14c-14o, o-sweep, Le/Lf/Li, the "GPU-side
+cache" theory) mixed up these two effects. Li/Lk's reads are suspect for the
+same register reason (loads use A = 4 with bit 26 set = r4:r5, honest).
+
+**Next:**
+- Offline: decode the store/load address fields properly (why A = 4 is r1
+  for stores; 64-bit register semantics), and the move forms; rerun
+  g10p-check.py on Lr.
+- Find how Apple gets bit 0x40 sent: firmware paths that write `+0x18030`
+  with 0x40 (0x7ff only?), a kick/Finalize flag, or a microsequence command.
+  Until then the host sends it after each job (a driver could do so in its
+  completion path).
+- Device: Lr variants (other offsets, several stores, 64-bit loads through
+  r1), then a real compute kernel.
