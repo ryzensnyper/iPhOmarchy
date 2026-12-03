@@ -2011,3 +2011,35 @@ a time, all jobs completed and nothing changed deterministically.
 **r0..r15 hold no preloaded thread or group IDs** in this setup. They come
 from somewhere else: a special-register read (A11 opcode unknown; no
 G13-style 0x72 in the census) or a USC/PDS setup step we don't do yet.
+
+### Offline 12-03 ~17:10: G10P get_sr found (iOS precompiled compute kernels)
+
+- The graphics corpus explains the register numbering: `passthrough_vertex`
+  reads the vertex ID from source byte `0xca`/`0x4a` (low 6 bits 0x0a = 16-bit
+  half 10 = **Mesa r5**, never written: preloaded, as on G13). Source bytes =
+  6-bit 16-bit-half index + 2 type bits. Our "r1.lo/r1.hi" address pair is
+  **Mesa r2:r3**; `d2`'s D is a 32-bit register number.
+- G10P is not G13's layout: iadd is 6 bytes (`0e DD AA BB ff ff`, sources in
+  bytes 2/3, G13 has B at bit 28), and `0x52|0x80` is a move (G13: exec-mask
+  stack ops).
+- iOS 16 ships **precompiled G10P pipeline libraries** (`*.pipelinelib/
+  pipelines.g10p`, LPPM like ds.g10p) in QuartzCore, VectorKit, RenderBox,
+  PencilKit, SiriUICore, …: 948 fragment, 237 vertex and **14 compute**
+  objects (metadata section `__GPU_METADATA,__compute`). Extracted to the
+  scratchpad only (Apple binaries, not in git).
+- **All 14 compute kernels read thread positions with opcode `0x62`/`0xe2`,
+  4 bytes:** `62 DD SS XX`: halfword 0 = `0x62 | D << 9` (bit 7 = a hint), halfword 1
+  = SR[5:0] | SR[7:6] << 10. VectorKit's 96-byte kernel starts
+  `62 08 10 04` / `62 0a 11 04` = SR 80 / 81 (`thread_position_in_grid.x/.y`,
+  G13's numbering); SR 80 appears 43 times in total.
+- So IDs come from get_sr, not preloads (matches the noise-only 14Lt dump).
+- `tools/g10p-check.py` updated to the 12-03 model (d2 D = 32-bit reg;
+  load/store A and data in 16-bit halves) and decodes get_sr; Lr/Ls/Lu
+  added. Its allocation check flags Lr's moves to r16..r62, which ran fine:
+  the rule is too strict (or the allocation is bigger).
+
+**Built `powervr-14lu.ko` sha `482744e715205beb`** (DEBUG `db24d153625f`):
+14Lu stores 20 SRs (80-82, 0-2, 4-6, 48-53, 20, 21, 8-10) to
+`data + 0x3400 + 4k` in Apple's `62 00 SS XX` form (r0 zeroed first).
+Next on device: Lu twice (first-job miss), then with `g10p_rec_word=2
+g10p_rec_val=4` and `=3/3`. Expected with 1 thread: positions 0, sizes 1.

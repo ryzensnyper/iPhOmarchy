@@ -18,7 +18,7 @@ import os, re, subprocess, sys, tempfile
 SRC = sys.argv[1]
 WANT = sys.argv[2:]
 FUNCS = ['g10p_mov_d2', 'g10p_wide', 'g10p_chain', 'g10p_chain2', 'g10p_chain4',
-         'g10p_code_window']
+         'g10p_code_window', 'g10p_store_tag', 'g10p_reg_dump', 'g10p_sr_list', 'g10p_sr_dump']
 
 # The tests: name -> (C call, temp-register chunks, note)
 TESTS = {
@@ -46,6 +46,12 @@ TESTS = {
     'Li':  ('g10p_code_window(k, G10P_CW_STORE_SEE, G10P_CODE_BASE + G10P_TARGET)', 1, 'GPU sees own store? (code page)'),
     'Lj':  ('g10p_code_window(k, G10P_CW_STORE_SEE, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET)', 1, 'GPU sees own store? (data page)'),
     'Lk':  ('g10p_code_window(k, G10P_CW_LOAD_CHECK, G10P_CODE_BASE + G10P_TARGET)', 1, 'load check after Le'),
+    # 12-03 model (device-proven): d2's D is a 32-bit register (D = 2 -> r2,
+    # D = 3 -> r3); load/store A and data fields count 16-bit halves (A = 4 ->
+    # r2:r3). Lr is known good (marker at data +0x3000, 16:3x).
+    'Lr':  ('g10p_store_tag(k, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET, 3)', 2, 'known good (16:3x)'),
+    'Ls':  ('g10p_store_tag(k, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET + 0x124, 3)', 2, 'known good (16:3x)'),
+    'Lu':  ('g10p_sr_dump(k)', 2, 'get_sr dump'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
@@ -55,7 +61,7 @@ def extract(src):
     enums = re.findall(r'^enum \{[^}]*G10P_[^}]*\};', src, re.M)
     out = []
     for f in FUNCS:
-        m = re.search(r'^static [^\n(]*\b%s\(' % f, src, re.M)
+        m = re.search(r'^static [^\n(]*\b%s(\(|\[\] =)' % f, src, re.M)
         if not m:
             continue
         i = src.index('{', m.end()); depth = 0
@@ -63,7 +69,7 @@ def extract(src):
             depth += {'{': 1, '}': -1}.get(src[j], 0)
             if depth == 0:
                 break
-        out.append(src[m.start():j + 1])
+        out.append(src[m.start():j + 1] + (';' if m.group(1) != '(' else ''))
     return defs, enums, out
 
 def harness():
@@ -86,12 +92,12 @@ static void wr32(u8 *b, u32 o, u32 v) { wr16(b, o, v); wr16(b, o + 2, v >> 16); 
 '''
     c += '\n'.join(d for d in defs if 'PVR_APPLE_GPU_DATA_SIZE' not in d) + '\n'
     c += '\n'.join(enums) + '\n' + '\n\n'.join(funcs) + '\n'
-    c += 'int main(void)\n{\n\tstatic u8 k[0x400];\n'
+    c += 'int main(void)\n{\n\tstatic u8 k[0x800];\n'
     for name, (call, _, _) in TESTS.items():
         if WANT and name not in WANT:
             continue
         c += '\tmemset(k, 0, sizeof(k)); %s;\n' % call
-        c += '\tprintf("%s");\n\tfor (int i = 0; i < 0x200; i++) printf(" %%02x", k[i]);\n\tprintf("\\n");\n' % name
+        c += '\tprintf("%s");\n\tfor (int i = 0; i < 0x400; i++) printf(" %%02x", k[i]);\n\tprintf("\\n");\n' % name
     c += '\treturn 0;\n}\n'
     d = tempfile.mkdtemp()
     open(os.path.join(d, 'h.c'), 'w').write(c)
@@ -128,9 +134,7 @@ def decode(b, chunks):
             D = (w >> 9) & 0x3f
             if not (w & 0x100):
                 issues.append('%04x: 16-bit move (bit 8 clear)' % i)
-            if D % 2:
-                issues.append('%04x: move to odd half %d (64-bit form, unproven)' % (i, D))
-            r = D // 2
+            r = D            # 32-bit register number (d2 07 = r3, 12-03)
             if r >= alloc:
                 issues.append('%04x: move writes r%d outside the allocation' % (i, r))
             written.add(r)
@@ -139,6 +143,15 @@ def decode(b, chunks):
         if b[i] == 0x52 and b[i + 1] == 0:
             lines.append('%04x  %s  if (Apple\'s: lanes stay while r0l == 0)' % (i, b[i:i + 6].hex(' ')))
             use(0, '%04x: if' % i); i += 6; continue
+        if b[i] & 0x7f == 0x62 and not (w & 0x100):
+            # get_sr (12-03, all 14 of Apple's iOS 16 compute kernels): 4 bytes
+            D = (w >> 9) & 0x3f
+            w1 = b[i + 2] | b[i + 3] << 8
+            sr = (w1 & 0x3f) | ((w1 >> 10) & 3) << 6
+            if w1 & ~0x0c3f & 0xffff:
+                issues.append('%04x: get_sr with unknown bits %#x' % (i, w1 & ~0x0c3f & 0xffff))
+            written.add(D); val.pop(D, None)
+            lines.append('%04x  %s           get_sr r%d = sr%d' % (i, b[i:i + 4].hex(' '), D, sr)); i += 4; continue
         if w == 0xc000:
             off = int.from_bytes(b[i + 2:i + 6], 'little', signed=True)
             lines.append('%04x  %s  jmp_exec_any %+d' % (i, b[i:i + 6].hex(' '), off)); i += 6; continue
@@ -156,11 +169,12 @@ def decode(b, chunks):
             b26 = (v >> 26) & 1
             n = bin(mask).count('1')
             regs = [R // 2 + k for k in range(n)] if Rt else None
+            A2 = A // 2      # base register pair r(A/2):r(A/2+1)
             name = 'store' if store else 'load'
             desc = '%s i%s mask %s, %s %s [%s%s + %s]' % (
                 name, {2: '32'}.get(F, '?F%d' % F), bin(mask)[2:],
                 ('r%d..r%d' % (regs[0], regs[-1]) if Rt else 'halves %d' % R),
-                '->' if store else '<-', 'u' if At else 'r', '%d:r%d' % (A, A + 1) if not At else A,
+                '->' if store else '<-', 'u' if At else 'r', '%d:r%d' % (A2, A2 + 1) if not At else A,
                 ('imm %d' % O) if Ot else 'reg')
             lines.append('%04x  %s  %s' % (i, b[i:i + 8].hex(' '), desc))
             if not Rt:
@@ -170,11 +184,13 @@ def decode(b, chunks):
             if At:
                 issues.append('%04x: uniform base (bit 27): our registers are not read' % i)
             else:
-                use(A, '%04x: %s base' % (i, name)); use(A + 1, '%04x: %s base high' % (i, name))
-                if A in val and A + 1 in val:
-                    va = val[A] | val[A + 1] << 32
+                use(A2, '%04x: %s base' % (i, name)); use(A2 + 1, '%04x: %s base high' % (i, name))
+                if A % 2:
+                    issues.append('%04x: base A = %d is an odd half' % (i, A))
+                if A2 in val and A2 + 1 in val:
+                    va = val[A2] | val[A2 + 1] << 32
                     lines[-1] += '   (VA %#x)' % va
-                    if not 0x1100000000 <= va < 0x1200000000:
+                    if not (0x1100000000 <= va < 0x1200000000 or 0x200000 <= va < 0x210000):
                         issues.append('%04x: %s at VA %#x, outside the code window (USC data-page loads read junk: 14L4/14L6)' % (i, name, va))
                 else:
                     lines[-1] += '   (VA from a load)'
