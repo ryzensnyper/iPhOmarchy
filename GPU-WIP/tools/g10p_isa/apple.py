@@ -48,6 +48,22 @@ def _parse_reg(t):
 
 _MODS = ((10, '.m3'), (15, '.m6'), (16, '.m7'), (17, '.m8'))   # modifier-operand bits
 
+# Custom source encoders (KB Addendum 13): value bit -> modifier-operand bit.
+# 0x1bcbb4e00 (16-bit) / 4f04 (32-bit) / 5218: bit 8 = m2, bit 9 = m1.
+# 0x1bcbb4ff0: bits 8-10 = m29-m31.
+_CMODS = {
+    '0x1bcbb4e00': ((8, '.m2'), (9, '.m1')),
+    '0x1bcbb4f04': ((8, '.m2'), (9, '.m1')),
+    '0x1bcbb5218': ((8, '.m2'), (9, '.m1')),
+    '0x1bcbb4ff0': ((8, '.m29'), (9, '.m30'), (10, '.m31')),
+}
+# Uniform-only encoders: a 9-bit uniform index (G13 type 01xx), nothing else.
+_UNIFORM = {'0x1bcbb4bbc', '0x1bcbb4d4c'}
+
+
+def _mods(meta):
+    return _MODS if meta.get('enc') == 'src' else _CMODS.get(meta.get('fn'), ())
+
 
 def fmt_operand(meta, v):
     """Text for one slot value, or None (the caller prints hex)."""
@@ -56,14 +72,23 @@ def fmt_operand(meta, v):
         return _reg(v, rc == 'GPR32')
     if enc == 'value' and rc == 'SIR32' and v in _SREG:
         return _SREG[v]
+    if enc == 'custom' and meta.get('fn') in _UNIFORM:
+        return f'u{v}' if v < 512 else None
     if enc in ('src', 'custom'):
         # Register sources: type 1 plain, 2 cache ($), 3 discard (^). Only
         # the 'src' encoder (0x1bcbb5578) is known to mean an immediate by
-        # type 0; the others also encode a second operand kind there.
-        if v & ~(0xFF | 1 << 10 | 3 << 11 | 7 << 15):
+        # type 0; in the custom ones G10 drops type bit 13, so a uniform
+        # (types 4-7) is not told apart from 0-3 by the value alone.
+        mods = _mods(meta)
+        mb = 0
+        for b, _ in mods:
+            mb |= 1 << b
+        if enc == 'custom' and meta.get('fn') not in _CMODS:
+            mb = 0
+        if v & ~(0xFF | mb | 3 << 11):
             return None
         typ, reg = v >> 11 & 3, v & 0xFF
-        mods = ''.join(n for b, n in _MODS if v >> b & 1)
+        mods = ''.join(n for b, n in mods if v >> b & 1)
         if typ == 0:
             return f'{reg}' + mods if enc == 'src' else None
         r = _reg(reg, rc == 'GPR32')
@@ -84,9 +109,11 @@ def parse_operand(meta, t):
         for k, n in _SREG.items():
             if n == t:
                 return k
+    if enc == 'custom' and meta.get('fn') in _UNIFORM and t[:1] == 'u' and t[1:].isdigit():
+        return int(t[1:])
     if enc in ('src', 'custom'):
         v = 0
-        for b, n in reversed(_MODS):           # printed in order m6, m7, m8
+        for b, n in reversed(_mods(meta)):     # printed in bit order
             if t.endswith(n):
                 t, v = t[:-len(n)], v | 1 << b
         if t.isdigit() and enc == 'src':          # immediate, type 0

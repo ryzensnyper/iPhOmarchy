@@ -80,6 +80,14 @@ encodings, no `.hword`), and disassemble → assemble stays byte-exact.
 The names are AGX2 opcode numbers and MCInst operand indices; what each
 operand means is the next step.
 
+## Probe kernels (device)
+
+`probe_gen.py CANDIDATES.json` turns frequent Apple encodings into
+single-instruction kernels (inputs → one instruction → store), written to
+`~/.cache/g10p-isa/probes.json` (derived from the local table: never
+commit). Run them on the phone with `device/gpu-probe.sh` /
+`device/g10p-probe.py`. See KB Addendum 13.
+
 ## Corpus tools
 
 ```

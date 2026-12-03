@@ -391,6 +391,8 @@ def extract(path):
             rcs = sorted({i[idx][0] for i in info if isinstance(idx, int) and idx < len(i)})
             slots[n] = dict(key=sl, enc=enc, operand=idx,
                             rclass=_base_class(rcs), def_=isinstance(idx, int) and idx < ops[0][2])
+            if enc == 'custom':
+                slots[n]['fn'] = '%#x' % f        # the encoder, for its modifier bits
         encodings.append(dict(
             id='a%d' % ops[0][0], size=size, kind=kind, base='%x' % bits,
             ops=[o for o, _, _ in ops], nops=ops[0][1], ndefs=ops[0][2],

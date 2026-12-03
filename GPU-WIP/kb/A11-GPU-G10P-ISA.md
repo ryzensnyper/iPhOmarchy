@@ -2474,3 +2474,59 @@ flags. Disasm → asm stays byte-exact on the whole corpus.
 e.g. by matching the `a4495 … o1=0xc, o2=r2` (store to uniform?) pattern
 against kernels whose uniform layout is known. Then name families: XML
 forms ↔ Apple ids, and siblings with the same field layout.
+
+## Addendum 13 (2026-12-04): custom source encoders, families, probe kit
+
+**Custom source encoders.** Each one was read in full from libLLVM; the
+table now records each custom slot's encoder (`fn`).
+
+| encoder | operand | value |
+|---|---|---|
+| 0x1bcbb4e00 | 16-bit source | register: type 1/2/3 (plain, `$` flag 0x20, `^` flag 0x10); symbol: type 4–7 (bit 11 = index bit 8, bit 12 = symbol kind 4); bit 8 = modifier bit 2, bit 9 = modifier bit 1 |
+| 0x1bcbb4f04, 5218 | 32-bit source | the same, register types 9/10/11 |
+| 0x1bcbb4ff0 | source | the same types; bits 8–10 = modifier bits 29–31 |
+| 0x1bcbb4bbc | uniform only | 0x3000/0x3800 + 9-bit index (G13 type 011x: 32-bit uniform) |
+| 0x1bcbb4d4c | uniform only | 0x2000/0x2800 + 9-bit index (G13 type 010x: 16-bit uniform) |
+| 0x1bcbb4c70 | 8-bit value | bit 8 = bit 4 of the next operand |
+
+* G10 places value bits 0–9 and 11–12 for 4e00/4f04, bits 0–12 for 4ff0,
+  and bits 0–8 for 4bbc/4c70/4d4c. Type bit 13 is dropped, so in a mixed
+  source slot a uniform (types 4–7) has the same bits as an
+  immediate/register (types 0–3). The corpus's ~34 k type-0 custom values
+  are therefore uniforms or immediates. The opcode would have to tell them
+  apart; unresolved.
+* The earlier "bit 9 marks the second kind" reading (Addendum 12) was
+  wrong: bits 8 and 9 are modifier flags. `a952 … o2=0x1a08, o4=0x1204`
+  is `o2=^r4.m1, o4=$r2.m1`.
+* The disassembler prints these as `.m1/.m2` (`.m29–.m31`), and the
+  uniform-only slots as `u<index>`. abs/neg names (G13: modifier bit 0 =
+  abs, bit 1 = neg) are not used. Those are G13 encoding bits, not MCOperand
+  flags, so the mapping is unproven.
+
+**Families.** By low-7-bit group with corpus frequency (all four corpora):
+the busiest groups are 0x46 (15.2 %), 0x4a (9.5 %), 0x06 (6.7 %), 0x1e
+(6.5 %), 0x0a (5.7 %), 0x20 (5.5 %, branches), 0x1a (5.0 %), 0x5e (4.5 %)
+and 0x42 (4.5 %). Groups shared with applegpu's G13 opcode numbers by
+opcode bits alone (hints, not proof): 0x0e iadd (XML-proven), 0x1e/0x5e
+imadd, 0x12 icmpsel, 0x02 fcmpsel, 0x3e convert, 0x7e bitop, 0x08 stop,
+0x38 wait, 0x62 get_sr/mov_imm, 0x05/0x45 load/store. There is no G10
+encoding with low bits 0x36/0x76/0x3a/0x7a/0x56: those corpus units are
+groups 0x16/0x1a with byte-0 bit 5 (and bit 6) as an operand field (e.g.
+0x76 → a921, 0x56 → a919, 0x3a → a1826). G13 numbers fmadd16/fmadd32 as
+0x36/0x3a under mask 0x3f, so 0x16/0x1a are the likeliest fmadd16/fmadd32
+families (a1790 has four sources, so not plain fmadd: to be probed).
+Sibling encodings share a field layout and differ only in fixed bits and
+operand classes. Example: a952's 32 siblings are 16/32-bit combinations
+of o2/o4 × two fixed-bit variants.
+
+**Probe kit (device, not yet run).** `tools/g10p_isa/probe_gen.py` builds
+single-instruction kernels: known inputs in r4/r5/r6/r9, sentinel in r7,
+ONE Apple encoding writing r7, then a store of r7 to slot k. Only
+device-proven forms surround it. There are 35 frequent 32-bit ALU
+encodings × 3 input sets (floats, integers, negative floats) = 105 probes
+in 9 kernels. Probes with an unknown slot run last. The manifest is derived
+from the Apple table, so it goes to `~/.cache/g10p-isa/probes.json` and is
+never committed. Phone side: `device/g10p-probe.py` (uAPI, one job per
+kernel, results JSON) and `device/gpu-probe.sh` (temperature stop, stops at
+the first unsignalled fence or kernel error, then rmmod). Outputs name each
+family directly (fadd vs fmul vs iadd …).
