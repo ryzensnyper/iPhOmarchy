@@ -1945,3 +1945,22 @@ Built (`powervr-14pf.ko` sha `378f9707cfdbde5f`): `g10p_host_preflush=CMD`
 4. `-p 0x20 -f 0x40 -r Lr`.
 A hit in 2-4 names the invalidate a driver must send before each job (or
 whenever kernel code changes).
+
+### Register dump and record override (built, 12-03 ~17:15)
+
+`powervr-14lt2.ko` sha `abafac4e46ca7829` (local DEBUG `74c6b94f9a4e`), which
+also has the preflush:
+- **14Lt:** r1 = slot address (`d2 05` per slot, `d2 07` = 0 once); each 32-bit
+  half R = 0, 1, 4..31 is stored as it was at kernel entry (store data
+  field bits 9..15 = R, bit 8 set) to `data + 0x3400 + 4R`. The host fills the
+  area with `0xeeeeeeee` and prints it (`Lt: halves …`). A slot left
+  `0xeeeeeeee` = that store didn't land (or R isn't encoded as assumed).
+- **`g10p_rec_word=N` / `g10p_rec_val=V`:** CDM record word N (2..7, grid and
+  thread counts, all 1 today) = V.
+
+**Next round** (after the preflush lines above, no reboot):
+5. `-p 0x27 -f 0x40 -r Lt`: baseline dump, 1 thread.
+6. Last (a bad count could hang, so `-r`): for N = 2..7 one at a time,
+   `g10p_rec_word=N g10p_rec_val=2`, then Lt: halves that change from the
+   baseline are the ID registers (all threads write the same slots, last
+   writer wins).
