@@ -72,20 +72,12 @@ def fmt(t):
             f'branches {pct("branch_hits", "branches")}')
 
 
-# --- candidate models ------------------------------------------------------
+# --- models ----------------------------------------------------------------
 def base(words, p):
     return lengths.length_of(words, p)
 
 
-def stvar(words, p):
-    """Varying output family: low 6 bits 0x01 (bit 6 no_var, bit 7 final),
-    4 bytes, like G13's st_var/no_var (opcode 0x11/0x51, size 4)."""
-    if (words[p] & 0x3f) == 0x01:
-        return 4
-    return lengths.length_of(words, p)
-
-
-MODELS = {'base': base, 'stvar': stvar}
+MODELS = {'base': base}
 
 
 def main():

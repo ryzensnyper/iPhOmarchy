@@ -79,7 +79,7 @@ def frame(words):
     """Frame `words` with the length model: the same plain walk as
     disasm.py.  No forced starts: a load's third halfword is 0xc000 and a
     store's 0xd000, so treating every 0xc0x0 word as a branch start cut real
-    loads in half (score.py, solve.py).  Returns [(start, length)]."""
+    loads in half (score.py; KB Addendum 9).  Returns [(start, length)]."""
     n = len(words)
     seq = []
     p = 0

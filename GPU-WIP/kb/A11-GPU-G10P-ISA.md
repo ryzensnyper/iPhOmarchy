@@ -2275,3 +2275,76 @@ bytes per unit (`0652 0000 3f80` as three 2-byte units).
   2. hand-decode small objects (`clearvertex`, the 14 compute kernels);
   3. a device batch of single-instruction kernels for the classes compilers
      need most (fadd/fmul/fma, compare/select, branches).
+
+## Addendum 10 (2026-12-03, late): instruction lengths from Apple's compiler tables
+
+**Source.** iOS 16 `libLLVM.dylib` (dyld cache extract, scratch only, read as
+data, never executed) has two GPU backends. **AGX3** is the G15 encoder (its
+"engine" says "Emitted non-G15 instruction for G15"). **AGX2** encodes
+**G10–G14**, and its errors read "Emitted non-G10 instruction for G10" and
+so on. AGX2 details (vaddrs, TEXT at 0x1bc704000 = file offset 0):
+
+* MCInstrInfo ctor 0x1bcbb57e0 → MCInstrDesc table 0x1d93f2088. That is 8 249
+  opcodes, 64-byte stride, size byte at +5, TSFlags u64 at +0x10. Names are
+  stripped.
+* Validity per generation is in TSFlags: **bit 29 = G10**, 30 = G11, 31 = G12,
+  32 = G13, 33 = G14. 2 790 opcodes are valid on G10, with base sizes
+  {2:27, 4:60, 6:642, 8:1773, 10:288}.
+* InstBits (base encodings) are at 0x1be1b1498: 16 B per opcode (u64 + u32 =
+  96 bits). getBinaryCodeForInstr is 0x1bcab45dc.
+* encodeInstruction is 0x1bcab4214 (emitter vtable 0x1d93f1a30). After
+  encoding at full size it **shortens** the instruction. The kind is
+  `k = (TSFlags>>18)&0xf`, and a jump table at 0x1be1b1488 maps k to (drop
+  D bytes, up to N times, length-bit offset). The encoder drops the trailing
+  D bytes only if all of them are zero, then clears bit 7 of the byte at the
+  new end + offset. TSFlags bit 23 plus a subtarget flag selects a fixed
+  4-byte drop.
+
+**The rule** (group = low 7 bits of halfword 0, plus one split bit for a few
+groups; see `lengths.py`):
+
+| kind | shortening | length bit |
+|---|---|---|
+| 0 | fixed | — |
+| 1 | 8 → 6 (or 6 → 4) | bit 7 of byte size−3 (bit 47 for 8 B) |
+| 2 | 10 → 8 → 6 | byte 7, then byte 5 |
+| 4 | 8 → 4 | bit 7 of byte 3 |
+
+The groups with a split bit:
+
+* Groups 0x10…0x70 (low nibble 0) split on bit 15: set = 6 B, clear = 4 B.
+  The branches 0xc000/0xc010/0xc020 are therefore 6 B.
+* 0x0a, 0x46 and 0x4a split on bit 7; 0x1e splits on bit 8.
+* 0x0000 is the 2-byte filler.
+
+A group with no G10 opcode (0x36/0x56/0x76, 0x3a/0x5a/0x7a, 0x66, 0x6a, 0x79)
+is the same group with operand bits 5–6 set, and is looked up with them
+cleared.
+
+**This explains the iadd puzzle.** All 624 G10 opcodes in group 0x0e have base
+size 8 with bit 47 set and kind 1. Device iadd `0e08 0142 1100` has byte 5 =
+0x11 (bit 7 clear), so it is the 6-byte short form. The load (byte 5 = 0xc0)
+stays 8 bytes. The same mechanism produces Addendum 9's "load halfword 2 =
+0xc000": bits 46/47 are length bits, not register fields.
+
+**Validation (all offline):**
+
+* Both device-proven kernels: boundaries identical, instruction for
+  instruction (38 and 41 units).
+* Every device-proven size checks (`test-lengths.py`).
+* The passthrough vertex shader walks as iadd/mov/iadd/iadd, 3 loads, wait,
+  4 st_var, stop.
+* Full corpus (ds-g10p plus every iOS 16 pipeline object, 1 293 objects):
+  ends 1 293/1 293, function-ending stops 2 171/2 171, non-zero branch
+  targets 50 204/50 408 (99.6 %). There is no free parameter, so this is
+  evidence; the Addendum 9 fit was not. Disasm→asm round-trips byte for byte
+  in all four corpus directories.
+
+**Superseded:** `solve.py` and `lengths_table.py` are removed. Addendum 9's
+caveat about unidentifiable per-class lengths no longer applies.
+
+**Next:** the same tables give each G10 opcode's 96-bit base encoding and
+operand count. Use them to name instruction families (match base bits ⊆
+word, most specific) and to extend `G10P.xml` beyond today's 4–15 % byte
+coverage. The getBinaryCodeForInstr switch (0x1bcbace2c, opcode−0x106) holds
+the operand field positions.
