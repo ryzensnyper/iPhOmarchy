@@ -2112,3 +2112,29 @@ time: word 5 = 4 with grid 1 may be invalid, so run it last).
 - Record word 5 feeds SR 8 (the dispatch threadgroup size) but not SR 4,
   and with word 2 = 1 only one thread ran. The threadgroup size probably
   needs the header word too (the ComputeProgramVariant formula, notes 11-30).
+
+### Offline 12-03 ~17:30: threadgroup and compute tests built
+
+- **Threadgroup size is record word 5** (the iOS header formula has no
+  threadgroup term); word 2 is the total thread count. The 17:10 run set
+  word 5 = 4 with a total of 1 thread. A second override
+  (`g10p_rec_word2`/`g10p_rec_val2`) sets words 2 and 5 together now.
+- **get_sr's D is a 32-bit register** (VectorKit: `62 08` writes r4, read back
+  as source byte `c8` = 16-bit half 8).
+- **G10P iadd (6 bytes), from the vertex shaders:** dst = bits 10..15 (16-bit
+  halves; bit 9 a flag), source A = byte 2, B = byte 3 (low 6 bits = 16-bit
+  half, top 2 bits = type: 0 = immediate, 1/2/3 = register + hints); `11 00`
+  = plain add, `15 01` adds a shift (passthrough `0e 12 ca ca 15 01` =
+  r2 = r5 + r5 << 1 = 3 × vertex ID). The checker decodes it.
+- **14Lw** (in `powervr-14lx.ko`): slot tid = thread_position_in_threadgroup.x,
+  slot 32 + tid = threadgroup_position_in_grid.x.
+- **14Lx**: `out[tid] = in[tid] + 1`; in[] = 32 words at the code window +0x800
+  (0x1000 + 0x11 i; loads there are proven, data-page loads read junk in
+  14L4/14L6), copy[] at data +0x3500 (the raw load), out[] at data +0x3480.
+
+`powervr-14lx.ko` sha `107b8cbff26dd6f4` (DEBUG `29511ee00bd1`).
+
+**Next round:** Lw with word 2 = 32 + word 5 = 8 (expect slot tid = tid % 8,
+slot 32 + tid = tid / 8); Lx with 1 thread, then word 2 = 32 (expect copy =
+in, out = in + 1). Fallbacks: if copy is wrong the load form is off; if only
+out is wrong the iadd immediate type is off.

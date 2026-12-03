@@ -18,7 +18,7 @@ import os, re, subprocess, sys, tempfile
 SRC = sys.argv[1]
 WANT = sys.argv[2:]
 FUNCS = ['g10p_mov_d2', 'g10p_wide', 'g10p_chain', 'g10p_chain2', 'g10p_chain4',
-         'g10p_code_window', 'g10p_store_tag', 'g10p_reg_dump', 'g10p_sr_list', 'g10p_sr_dump', 'g10p_tid_store']
+         'g10p_code_window', 'g10p_store_tag', 'g10p_reg_dump', 'g10p_sr_list', 'g10p_sr_dump', 'g10p_tid_store', 'g10p_tg_store', 'g10p_add_kernel']
 
 # The tests: name -> (C call, temp-register chunks, note)
 TESTS = {
@@ -53,6 +53,8 @@ TESTS = {
     'Ls':  ('g10p_store_tag(k, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET + 0x124, 3)', 2, 'known good (16:3x)'),
     'Lu':  ('g10p_sr_dump(k)', 2, 'get_sr dump'),
     'Lv':  ('g10p_tid_store(k)', 2, 'per-thread store, register offset'),
+    'Lw':  ('g10p_tg_store(k)', 2, 'threadgroup ids, two register-offset stores'),
+    'Lx':  ('g10p_add_kernel(k)', 2, 'load + iadd + store'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
@@ -153,6 +155,19 @@ def decode(b, chunks):
                 issues.append('%04x: get_sr with unknown bits %#x' % (i, w1 & ~0x0c3f & 0xffff))
             written.add(D); val.pop(D, None)
             lines.append('%04x  %s           get_sr r%d = sr%d' % (i, b[i:i + 4].hex(' '), D, sr)); i += 4; continue
+        if b[i] & 0x7f == 0x0e and not (w & 0x100):
+            D = (w >> 10) & 0x3f
+            def src(x):
+                return ('imm %d' % (x & 0x3f)) if not (x & 0xc0) else 'r%d%s' % ((x & 0x3f) // 2, '' if x % 2 == 0 else '(odd half!)')
+            sa, sb = b[i + 2], b[i + 3]
+            w2 = b[i + 4] | b[i + 5] << 8
+            for x in (sa, sb):
+                if x & 0xc0:
+                    use((x & 0x3f) // 2, '%04x: iadd source' % i)
+            if w2 != 0x0011:
+                issues.append('%04x: iadd modifier word %#06x (only 0x0011 = plain add is understood)' % (i, w2))
+            written.add(D // 2); val.pop(D // 2, None)
+            lines.append('%04x  %s  iadd r%d = %s + %s' % (i, b[i:i + 6].hex(' '), D // 2, src(sa), src(sb))); i += 6; continue
         if w == 0xc000:
             off = int.from_bytes(b[i + 2:i + 6], 'little', signed=True)
             lines.append('%04x  %s  jmp_exec_any %+d' % (i, b[i:i + 6].hex(' '), off)); i += 6; continue
@@ -201,7 +216,7 @@ def decode(b, chunks):
                 if O % 2:
                     issues.append('%04x: offset register O = %d is an odd half' % (i, O))
                 use(O // 2, '%04x: offset register' % i)
-                issues.append('%04x: INFO register offset r%d (G13 form, unproven on G10P)' % (i, O // 2))
+                issues.append('%04x: INFO register offset r%d (scaled by the element size; proven 14Lv 12-03)' % (i, O // 2))
             if store:
                 for r in regs or []:
                     use(r, '%04x: store data' % i)
