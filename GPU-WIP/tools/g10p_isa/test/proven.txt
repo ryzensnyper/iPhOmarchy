@@ -12,8 +12,5 @@ d20500000020         mov      r2, 536870912
 0e0ac2c21501         shiftadd r1, ^r1, ^r1
 3800                 wait     a
 0801                 stop
-de00                 .hword 0x00de
-0000                 .hword 0x0000
-8000                 .hword 0x0080
-4101                 .hword 0x0141
-0080                 .hword 0x8000
+de0000008000         .hword 0x00de, 0x0000, 0x0080
+41010080             .hword 0x0141, 0x8000

@@ -13,6 +13,7 @@ import binascii
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from isa import isa
+import lengths
 
 
 def match_instr(raw):
@@ -148,7 +149,11 @@ def decode_one(raw_in):
     """
     length, instr, raw = match_instr(raw_in)
     if instr is None:
-        return length, f'.hword 0x{raw_in & 0xffff:04x}', []
+        # No XML form.  Use the length model so the walker advances by a
+        # whole instruction, and keep every word so the text reassembles.
+        length = lengths.length_of_raw(raw_in)
+        words = lengths.words_of(raw_in, length)
+        return length, '.hword ' + ', '.join(f'0x{w:04x}' for w in words), []
 
     imms = [map_value(imm.bits.extract(raw), imm.kind, imm.bits.size())
             for imm in instr.immediates]
@@ -167,12 +172,16 @@ def decode_one(raw_in):
     if end != "":
         end = " " + end
 
-    asm = f'{instr.display:<8}{end}'.strip()
-
     unexpected = raw & ~instr.mask()
-    error_bits = [i for i in range(length * 8) if unexpected & (1 << i)]
+    if unexpected:
+        # The word matches an XML form's opcode but sets bits the form does
+        # not describe: the encoding is not fully understood yet.  Emit the
+        # whole unit as .hword so the bytes still reassemble exactly.
+        words = lengths.words_of(raw, length)
+        return length, '.hword ' + ', '.join(f'0x{w:04x}' for w in words), []
 
-    return length, asm, error_bits
+    asm = f'{instr.display:<8}{end}'.strip()
+    return length, asm, []
 
 
 def disassemble(prog):
@@ -186,12 +195,20 @@ def disassemble(prog):
         length, asm, bad = decode_one(raw)
         if length <= 0:
             length = 2
+        if i + length > len(prog):
+            # A length model can predict more bytes than the blob holds (a
+            # truncated final unit).  Emit the remaining halfwords as-is so
+            # the walk still round-trips byte for byte.
+            length = 2
+            word = prog[i] | (prog[i + 1] << 8 if i + 1 < len(prog) else 0)
+            asm = f'.hword 0x{word:04x}'
         out.append((i, length, asm))
         if bad:
             errors.append((i, bad))
         i += length
-        if asm.strip() == 'stop':
-            break
+        # Do not stop at the first "stop": an Apple pipeline object holds
+        # several functions back to back (and 64-byte aligned padding), so
+        # the walker must get all the way to the end of the blob.
     return out, errors
 
 

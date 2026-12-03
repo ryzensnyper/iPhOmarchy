@@ -18,7 +18,7 @@ set of operand-kind packers in `asm.py`.
 | `store rS, [rB:rB+1 + rO*4]` | 8 | `45 ... d0 12 00` | 14Lx/Lz |
 | `iadd rD, srcA, srcB` | 6 | `0e DD AA BB 11 00` | 14Lx/Lz |
 | `shiftadd rD, rS, rS` (`rS + rS<<1`) | 6 | `0e DD C2 C2 15 01` | 14Lz |
-| `wait` | 2 | `38 00` | 14L* |
+| `wait` | 2 | `38 00` | 14L*; group bits 9:11 corpus |
 | `stop` | 2 | `08 01` | 14L* |
 
 Also modelled, with lower evidence:
@@ -28,11 +28,42 @@ Also modelled, with lower evidence:
 - The AGX memory operator set beyond the proven `x` mask (`xy`, `xyzw`), and
   the G13 `wait b` group. These are *candidate*: the bits are laid out by the
   proven memory format, but those exact combinations were not run.
+- 16-bit memory register lists (`r0l_r0h_...`): the decoder prints them for
+  `i8`/`i16` vector accesses in Apple's drivers; the encoder accepts them.
 
 The 12-byte Apple kernel ending (`00de 0000 0080`, `0141 8000`, `stop`) is
 not decoded. The 6-byte and 4-byte parts appear as unknown halfwords; this is
 deliberate, because their instruction boundaries are still open
 (HANDOVER.md §4).
+
+## Lengths beyond the XML: `lengths.py`
+
+The XML describes encodings; `lengths.py` is the single source of truth for
+how far the walker advances when no XML form matches. Its rules carry their
+evidence level in comments. The headline: **G10P is not a uniform 6-byte
+ISA**. The device proved 8-byte memory, 4-byte `get_sr` and 2-byte
+terminators, and the fallback for unmodelled opcodes is 6 bytes, matching
+G13's ALU sizes (`applegpu.py` descriptor table, read as data).
+
+## Corpus tools
+
+```
+./retile.py CORPUS_DIR [--json OUT]   # tile every object, report coverage
+./test-corpus.py CORPUS_DIR           # tiling + disasm->asm byte-exactness
+```
+
+A corpus directory holds raw code blobs (`*.bin`) or iOS Mach-O GPU objects
+(`*.g10p-o`, `__TEXT,__text` is used). Apple code stays in local scratch;
+nothing is written or uploaded. Run over the 14 extracted iOS 16 compute
+kernels and the 94 driver kernels in `ds-g10p`:
+
+- every object tiles from word 0 to the end (108/108);
+- disassemble → assemble reproduces every byte (108/108);
+- branch words start an instruction everywhere they appear, and their
+  targets land on one for the overwhelming majority of the zero-offset
+  `jmp_exec_none` idiom; the non-zero offsets are still being pinned down
+  (the offset word position differs between the two corpora, which is
+  unresolved — see `kb/A11-GPU-G10P-ISA.md`).
 
 ## Usage
 
@@ -67,15 +98,16 @@ and no unexpected bits are set.
 
 ## Deliberate omissions / next work
 
-- The length rule beyond these forms. V0 fixes the proven lengths; it does
-  not claim that every `0x45`/`0x05` is 8 bytes, only that the proven form is.
 - The iadd modifier word (`0x0011`, `0x0115`) is modelled as an exact word,
   not decoded. The source-byte type bits use AGX hint names (`$`, `^`) as
   placeholders; their meaning is unverified.
 - `coherent1` on stores is what the proven bytes contain; whether it is
   required (or what bit 44 means on G10P) is open.
-- Branches, imad/fadd/fmul/fma, compare/select, 64-bit ALU, threadgroup
-  memory, barriers, atomics and texture/sampler instructions are not in the
-  XML yet.
-- The corpus round-trip requirement is not met yet: only the two §3 kernels
-  have been tested.
+- Branch encodings (offset word position, 4- vs 6-byte forms) are the active
+  open question; `jmp_exec_none`'s zero-offset idiom works, the rest is being
+  pinned down against both corpora.
+- XML forms whose opcode matches but which set undescribed bits fall back to
+  `.hword` (a handful of load/store forms in the driver corpus; see the
+  `unk`/`.hword` counts in `retile.py` output).
+- imad/fadd/fmul/fma, compare/select, 64-bit ALU, threadgroup memory,
+  barriers, atomics and texture/sampler instructions are not in the XML yet.

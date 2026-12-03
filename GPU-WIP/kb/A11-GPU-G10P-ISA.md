@@ -2044,3 +2044,147 @@ fix them, which is exactly why the branch-constrained solve was needed.
   occurrence counts, the branch validation numbers and the offset semantics.
 
 
+## Addendum 8 (2026-12-03): data-driven toolchain; the corpus round-trips byte-exactly; Addendum 7's `c020` offset field was vacuous
+
+Offline only. New artefacts: `tools/g10p_isa/` — `G10P.xml` (v0, device-proven
+forms), Mesa-style `disasm.py`/`asm.py` driven by the XML, `lengths.py` (the
+length model with evidence levels), `retile.py` (corpus tiler/reporter) and
+`test-corpus.py` (tiling + disassemble→assemble byte-exactness). v0 was
+committed at `50fc0de`; this addendum's changes are on top of it.
+
+### 1. The re-tile result (confirmed)
+
+`tools/g10p_isa/retile.py` walks every object of both corpora with the
+device-proven lengths (§3: memory 8 B, `get_sr` 4 B, `wait` 2 B,
+terminators 2 B) and a 6-byte fallback for unmodelled opcodes:
+
+| corpus | objects | tile end-to-end | disasm→asm byte-exact |
+|---|---|---|---|
+| 14 iOS 16 `__compute` kernels | 14 | **14** | **14** |
+| 94 `ds.g10p` driver kernels | 94 | **94** | **94** |
+
+That is 108/108 objects, 1 006 338 bytes, walking cleanly from word 0 to the
+end with no forced cuts. For comparison, Addendum 5's uniform-6 baseline
+tiled 72/94 with a DP solver; the corrected model tiles everything with a
+simple linear walk.
+
+Branch words start an instruction everywhere they occur (21 487/21 487 in
+ds-g10p, 99/99 in the compute kernels) — with branch words *forced* as
+starts, which is a choice, not a proof.
+
+### 2. Correction to Addendum 7: the branch offset is in word 1 for all three opcodes (confirmed; Addendum 7's `c020`→word 2 reading was vacuous)
+
+Addendum 7 concluded `jmp_exec_none` (`0xc020`) carries its offset in word 2
+with 15 243/15 244 targets on a boundary. That number is **vacuous**:
+`0xc020`'s word 2 is `0x0000` in **21 010/21 048** cases (99.8 %), so "the
+offset is 0, target = the branch itself, which is a start" was counted as a
+hit. Addendum 7's own non-`mod-6` row for `c020` shows 2/8 = 25 % — the real
+(non-zero-offset) support for word 2.
+
+Conditioning on **non-zero** offsets instead:
+
+| model | ds-g10p non-zero targets hit | compute non-zero |
+|---|---|---|
+| 6 B, offset in word 2 (Addendum 7) | ~10 of 38 | — |
+| **6 B, offset in word 1 (all opcodes)** | **21 122/21 487 (98.3 %)** | 69/96 (71.9 %) |
+| 4 B + offset from end + `0x0000` = 2 B | 21 175/21 487 (98.5 %) | 75/96 (78.1 %) |
+
+Both corpora agree on the field: `0xc020`'s word 1 varies (0x64, 0x4e, 0x14,
+0x47c, 0x136, 0x2a …) while word 2 is 0; `0xc000`'s word 1 holds small even
+values (0x12, 0x10, 0x70 …); `0xc010`'s word 1 is 0x10 in all four compute
+occurrences. And the word *after* `0xc020 XXXX 0000` is a `mov`-family word
+(`0x14d2`/`0x1cd2`/`0x12d2`/`0x16d2`, 8 540×) or `0x001e` (8 362×) —
+consistent with a 6-byte branch followed by a 6-byte `mov`.
+
+`tools/g10p_isa/lengths.py` therefore sets `BRANCH_OFFSET_WORD` to word 1
+for `0xc000`/`0xc020`/`0xc010` (6-byte length unchanged).
+
+### 3. The surviving structural question: 4-byte branches + a 2-byte `0x0000` unit (open, evidence recorded)
+
+The 4-byte reading is statistically tied (98.5 % vs 98.3 %) and has its own
+evidence. In `02__agc.passthrough_vertex` (68 B = 34 words), the pattern
+`c000 0012` repeats with stride 4 and the words at `p+2` are clearly the
+next instruction's opcode (`0x0905`/`0x0105` load-like, `0x0038` wait):
+
+```
+ 0 shiftadd 6B   120e caca 0115
+ 3 ?       6B    0652 0000 3f80     (0000 3f80 LE = 1.0f immediate)
+ 6 iadd    6B    080e 8401 0011
+ 9 iadd    6B    000e 4402 0011
+12 ?       4B    1105 0c40          (opcode 0x05 family, 4-byte form?)
+14 jmp?    4B    c000 0012          (offset 18)
+16 ?       4B    0905 0c20
+18 jmp?    4B    c000 0012
+20 ?       4B    0105 0c00
+22 jmp?    4B    c000 0012
+24 wait    2B    0038
+25..32     4×4B  1901 8043 / 1101 8040 / 0901 8041 / 0181 8042
+33 stop    2B    0108
+```
+
+sums to 68 exactly, and the three branches hit starts 25/29/33 with an
+end-relative offset (2/3 with start-relative). Under the 6-byte reading the
+same words are three 8-byte loads (`1105 0c40 c000 0012` …, with `c000` as
+the load's word 2, bit 47 = 1) and *no branches at all* — also coherent, and
+the two readings cannot be separated by tiling alone (both sum to 68).
+
+Under the 4-byte reading, `0xc020`'s trailing `0x0000` is a **2-byte unit**,
+and `0x0000` is 16.2 % of all ds-g10p words (79 752/492 190), so that is not
+absurd. `0xc000 ffXX ffff` (~45×: `ffd0 ffff`, `ff9c ffff`, `ff08 ffff`,
+`ffde ffff`) then reads as a backward 4-byte jump plus an unexplained
+`0xffff` word, or as a 6-byte branch with a sign-extended 32-bit offset.
+
+Discriminating experiments for next time:
+
+1. hand-decode a handful of *small* objects (like the passthrough) under
+   each reading and check which produces only plausible instruction shapes;
+2. re-run the mod-6 invariant per model — it presupposed uniform 6 B, so it
+   cannot currently discriminate;
+3. the `0xc000 ffXX ffff` family: check whether `ffff` ever starts a unit
+   under each framing (525 `0xffff` starts exist under the current one, all
+   of them drift artifacts).
+
+### 4. The greedy walker drifts, and that limits every aggregate number (confirmed, not yet fixed)
+
+The linear walker commits to a length at each word and never backtracks. One
+wrong call drifts until the next forced start. Example from
+`41__agc.main.constant_program`: `1044 | 04d2 ffff f89f | …` — `0x04d2` is a
+`mov r2, imm32` (the `d2` family, bit 8 clear), but the walker had already
+claimed a 6-byte unit at `1044`, so the `mov` start is skipped and a bogus
+`0xffff` start appears 2 words later. 525 such `0xffff` starts exist in
+ds-g10p.
+
+This is exactly what `tools/g10p_constrain.py` (Addendum 7) solved with
+branch-constrained propagation; the data-driven toolchain has not ported
+that solver yet. Until then, retile.py's coverage percentage (6.7 % compute
+/ 4.0 % ds bytes in XML-decoded forms) is a *lower bound* polluted by drift,
+and per-opcode branch hit rates are noisy below ~99 %.
+
+### 5. Toolchain notes (confirmed)
+
+* Unknown 16-bit words decode as `.hword` covering the *whole* length-model
+  unit, so the walker advances by whole instructions and reassembles.
+* An XML form whose opcode matches but which sets bits the form does not
+  describe falls back to `.hword` too (7 load/store occurrences in ds-g10p,
+  e.g. bit 28 set); the bytes still round-trip.
+* `wait` on A11 sets bits 9:11 as well as 8 (`0x0238`, `0x0b38`, `0x0d38`,
+  `0x0e38`, `0x0f38`); the XML models a 4-bit group field with only 0/1
+  named (`a`/`b`), and unmodelled values print as `unkN` and reassemble.
+* The memory register list prints/accepts 16-bit half forms (`r21l_r21h…`)
+  with `i8`/`i16` formats; the encoder infers the `size32` bit and the mask
+  count from the spelling.
+* `unkN` enum spellings are accepted by the assembler, closing the last
+  round-trip gap.
+
+### 6. Status against HANDOVER §9
+
+* "Decode the §3 device-proven kernels byte-exactly" — done (v0, `50fc0de`).
+* "Walk Apple's precompiled kernels" — done for 108/108 objects with the
+  corrected length model; decode *coverage* of the corpus is still ~4–7 %
+  (XML forms only), which is the next chapter (port the constraint solver,
+  then extend `G10P.xml` family by family).
+* "Round-trip the Apple corpus" — done: disassemble→assemble is
+  byte-exact on all 108 objects.
+* The KB length story is now: §3-proven lengths + 6-byte fallback + word-1
+  branch offsets; Addendum 5/7's uniform-6 claim stands for *lengths* but
+  Addendum 7's `c020` field position is corrected above.

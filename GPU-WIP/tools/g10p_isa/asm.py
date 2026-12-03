@@ -72,6 +72,42 @@ def _one_reg(token, allow_d=False):
     return hint, nums[0], suffixes
 
 
+def _mem_regs(token):
+    """Parse a memory register list, keeping the 16-bit half suffixes.
+
+    The decoder prints 32-bit vector registers as rN_rM and 16-bit halves as
+    rNl_rNh_...; the encoding's size32 bit and the register count both follow
+    from that spelling, so they cannot be recovered by _reg_numbers().
+    Returns (hint, raw_half_indices, is16, suffixes).
+    """
+    m = re.fullmatch(
+        r'([\$\^]?)(d?)'
+        r'(r\d+[lh]?(?:_r\d+[lh]?)*)'
+        r'((?:\.(?:sx|abs|neg))*)', token)
+    if not m:
+        raise AsmError(f'bad memory register operand {token!r}')
+    hint, is64, body, rest = m.groups()
+    if is64:
+        raise AsmError(f'64-bit memory register list not supported: {token!r}')
+    suffixes = [x for x in rest.split('.') if x]
+    raws = []
+    is16 = None
+    for part in body.split('_'):
+        pm = re.fullmatch(r'r(\d+)([lh]?)', part)
+        if not pm:
+            raise AsmError(f'bad memory register operand {token!r}')
+        num, half = int(pm.group(1)), pm.group(2)
+        this16 = half != ''
+        if is16 is None:
+            is16 = this16
+        elif is16 != this16:
+            raise AsmError(f'mixed 16/32-bit memory registers {token!r}')
+        raws.append(2 * num + (1 if half == 'h' else 0))
+    if is16 is None:
+        is16 = False
+    return hint, raws, is16, suffixes
+
+
 def _imm_value(token):
     t = token.strip()
     neg = False
@@ -91,8 +127,11 @@ def enum_value(kind, token):
     for v, val in enum.values.items():
         if val.display == token or val.name == token:
             return v
-    # Numeric escape hatch, e.g. "sr80" or "80".
+    # Numeric escape hatch, e.g. "sr80" or "80", and the decoder's "unkN"
+    # spelling for an enum value the XML does not name.
     t = token[2:] if token.startswith('sr') else token
+    if t.startswith('unk'):
+        t = t[3:]
     try:
         return int(t, 0)
     except ValueError:
@@ -119,9 +158,13 @@ def _pack_operand_value(kind, token, ctx):
         else:
             hint, nums, suffixes = _reg_numbers(token, allow_d=True)
             if kind == 'memory':
-                if nums != list(range(nums[0], nums[0] + len(nums))):
+                hint, raws, is16, suffixes = _mem_regs(token)
+                stride = 1 if is16 else 2
+                want = list(range(raws[0], raws[0] + len(raws) * stride,
+                                  stride))
+                if raws != want:
                     raise AsmError(f'non-contiguous register list {token!r}')
-                num = nums[0]
+                num = raws[0]
             else:
                 if len(nums) != 1:
                     raise AsmError(f'expected one register, got {token!r}')
@@ -138,11 +181,16 @@ def _pack_operand_value(kind, token, ctx):
             v = _deposit_bits(v, im.bits.ranges, (2 * num) >> im.shift)
         elif kind == 'memory':
             im = case.kind
-            v = _deposit_bits(v, im.bits.ranges, (2 * num) >> im.shift)
+            # raws are already 16-bit half indices: r3 -> 6, r3h -> 7.
+            v = _deposit_bits(v, im.bits.ranges, num >> im.shift)
             m = _case_mod(case, 'size32')
             if m is None:
                 raise AsmError('memory encoding lost its size32 bit')
-            v = _deposit_bits(v, m.bits.ranges, 1)   # 32-bit accesses only
+            v = _deposit_bits(v, m.bits.ranges, 0 if is16 else 1)
+            m = _case_mod(case, 'mask')
+            if m is not None:
+                v = _deposit_bits(v, m.bits.ranges,
+                                  (1 << len(raws)) - 1)
         elif kind == 'membase':
             if hint:
                 raise AsmError('hints on a base register?')
@@ -252,6 +300,17 @@ def pack_instruction(instr, args):
             break
         if not matched:
             raise AsmError(f'{instr.display}: unexpected operand {token!r}')
+
+    # Unmentioned modifiers take their enum default, if they have one. This is
+    # how "mov" keeps the device-proven bit 8 set while "mov ..., alt" clears
+    # it to the Apple-corpus variant.
+    for i, mod in enumerate(mods):
+        if i in used or mod.kind not in isa.enums:
+            continue
+        for v, val in isa.enums[mod.kind].values.items():
+            if val.default:
+                value = _deposit_bits(value, mod.bits.ranges, v)
+                break
 
     # Length selection for the (future) multi-length forms.
     if instr.length_spec is not None:

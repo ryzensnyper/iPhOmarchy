@@ -153,6 +153,16 @@
     <value value="1" display="$">cache</value>
   </enum>
 
+  <!--
+    d2 bit 8: the device-proven kernels have it set (0x01d2); Apple's
+    precompiled compute kernels have it clear (0x00d2, e.g. "d2 0c ff ff
+    00 00" = r6 = 0xffff). Its meaning is unknown, so keep it explicit.
+  -->
+  <enum kind="d2alt" name="d2 bit 8">
+    <value value="0">alt</value>
+    <value value="1" default="true">none</value>
+  </enum>
+
   <enum kind="hint" name="Register hint">
     <value value="1" default="true">none</value>
     <value value="2" display="$">cache</value>
@@ -167,6 +177,17 @@
   </enum>
 
   <enum kind="group" name="Wait group">
+    <value value="0">a</value>
+    <value value="1">b</value>
+  </enum>
+
+  <!--
+    A11 wait group: the device proved bit 8 (a/b), but the corpus uses a
+    wider 4-bit field (0x0238, 0x0b38, 0x0d38, 0x0e38, 0x0f38 ...).  Only
+    0/1 are named; the rest print as unk<N> and still reassemble.
+    [bit 8 device-proven; bits 9:11 corpus-attested]
+  -->
+  <enum kind="group4" name="Wait group (A11)">
     <value value="0">a</value>
     <value value="1">b</value>
   </enum>
@@ -217,7 +238,8 @@
     little-endian. 6 bytes. [device-proven, 14Lr..14Lz]
   -->
   <ins name="mov_imm" length="6" display="mov">
-    <exact bit="0:8 15">0111010010</exact>
+    <exact bit="0:7 15">011010010</exact>
+    <modifier name="d2alt" kind="d2alt" bit="8"/>
     <zero bit="14"/>
     <dest1/>
     <immediate name="imm" bit="16:47"/>
@@ -309,10 +331,14 @@
     <exact bit="32:47">0000000100010101</exact>
   </ins>
 
-  <!-- Wait: 0x0038. [device-proven; same encoding as AGX2] -->
+  <!--
+    Wait: 0x0038. The device proved bit 8 (a/b) and 2 bytes; the A11 corpus
+    also sets bits 9:11, so the group field is modelled as 4 bits.
+    [length and bit 8 device-proven; wider field corpus-attested]
+  -->
   <ins name="wait" length="2" display="wait">
     <exact bit="0:7">00111000</exact>
-    <modifier name="group" kind="group" bit="8"/>
+    <modifier name="group" kind="group4" bit="8:11"/>
   </ins>
 
   <!-- Stop. 0x0108 is the device-proven G10P ending; 0x0088 is G13's. -->
