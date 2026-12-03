@@ -5,8 +5,7 @@
 # tools/g10p_isa/probe_gen.py; never committed). Stops at the first unsignalled
 # fence, a kernel error, or 36.5 C; rmmod afterwards.
 T=/run/t
-GPU_KO_ARGS="g10p_code_base=0x2c00000000 g10p_vm_switch=1" sh $T/gpu-load-ko.sh 2>&1 | grep "insmod exit"
-sh $T/gpu-null-compute.sh 2>&1 | grep "null compute job" | tail -1
+sh $T/gpu-load-ko.sh 2>&1 | grep "insmod exit"
 nk=$(python3 -c "import json; print(len(json.load(open('$T/probes.json'))['kernels']))")
 k=0; rc=0
 while [ $k -lt $nk ]; do
@@ -15,7 +14,7 @@ while [ $k -lt $nk ]; do
 	mk="gfxkf: probe $k $(cut -d' ' -f1 /proc/uptime)"; echo "$mk" > /dev/kmsg
 	echo "== kernel $k (battery $t)"
 	timeout -k 5 30 python3 $T/g10p-probe.py $T/probes.json -k $k; r=$?
-	e=$(dmesg | sed -n "/$mk/,\$p" | grep -ciE 'oops|BUG:|SError|Unhandled|Internal error|crashed|did not')
+	e=$(dmesg | sed -n "/$mk/,\$p" | grep -ciE 'oops|BUG:|SError|Unhandled|Internal error|crashed|did not|timed out|failed')
 	if [ $r -ne 0 ] || [ "$e" -ne 0 ]; then echo "stop: exit $r, kernel errors $e"; rc=1; break; fi
 	k=$((k + 1))
 done

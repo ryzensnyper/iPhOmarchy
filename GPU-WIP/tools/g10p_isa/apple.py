@@ -65,6 +65,24 @@ def _mods(meta):
     return _MODS if meta.get('enc') == 'src' else _CMODS.get(meta.get('fn'), ())
 
 
+# Device-proven meanings (probe rounds 1-2, 2026-12-04, KB Addendum 14).
+# Printed as a trailing comment only; the a<N> text stays the source of truth.
+PROVEN = {
+    'a934': 'fadd.sat a, b', 'a1135': 'ffma.sat a, b, c',
+    'a264': 'bitop b & ~a', 'a267': 'bitop b & ~imm',
+    'a2084': 'iadd a, b', 'a2080': 'iadd imm, a', 'a2083': 'iadd a, 0',
+    'a2345': 'imul a, b', 'a2346': 'imad a, b, c', 'a2342': 'imad a, imm, b',
+    'a579': 'popcount',
+    'a714': 'extr (b:a) >> imm', 'a706': 'extr (a:0) >> b', 'a7662': 'extr (a:0) >> imm',
+    'a705': 'extr (a:0) >> imm', 'a703': 'extr (imm:0) >> a',
+    'a1789': 'fcmpsel.eq a, b ? c : d', 'a3408': 'icmpsel.eq a, b ? c : d',
+    'a1788': 'fcmpsel (eq?)', 'a1790': 'fcmpsel (eq?)',
+    'a3401': 'icmpsel (cond?)', 'a3402': 'icmpsel (cond?)', 'a3403': 'icmpsel (cond?)',
+    'a3404': 'icmpsel (cond?)', 'a3405': 'icmpsel (cond?)', 'a3406': 'icmpsel (cond?)',
+    'a3407': 'icmpsel (cond?)',
+}
+
+
 def fmt_operand(meta, v):
     """Text for one slot value, or None (the caller prints hex)."""
     enc, rc = meta.get('enc'), meta.get('rclass')
@@ -236,7 +254,8 @@ def text(b):
             ok = False
         parts.append(f'{k}={t if ok else hex(v)}')
     args = ', '.join(parts)
-    return f'{e.id} {args}'.strip()
+    t = f'{e.id} {args}'.strip()
+    return t + f'    # {PROVEN[e.id]}' if e.id in PROVEN else t
 
 
 def assemble(mnemonic, args):

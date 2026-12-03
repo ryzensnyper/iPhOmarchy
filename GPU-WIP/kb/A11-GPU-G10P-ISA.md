@@ -2530,3 +2530,37 @@ never committed. Phone side: `device/g10p-probe.py` (uAPI, one job per
 kernel, results JSON) and `device/gpu-probe.sh` (temperature stop, stops at
 the first unsignalled fence or kernel error, then rmmod). Outputs name each
 family directly (fadd vs fmul vs iadd …).
+
+## Addendum 14 (2026-12-04): probe rounds 1–2 on the device
+
+Two probe rounds ran on the clean driver (powervr-clean.ko 0919f365) via
+`device/gpu-probe.sh`: 17 jobs, 143 probes, every fence signalled, no
+kernel errors, 31.4 → 32.9 °C, watchdog armed, clean rmmod. Logs:
+`~/iPhone 8 Plus Workings/gpu-probes/round{1,2}-2026-12-04.txt`.
+Inputs were r4/r5/r6/r9 (a/b/c/d).
+
+| encoding (group) | evidence | meaning |
+|---|---|---|
+| a934 (0x0a) | .25+.5 = .75; 3+(−.5) → 1.0; 1.5+2.5 → 1.0; −1.25 → 0 | **fadd.sat** (o1 = 0x20/0 no effect) |
+| a1135 (0x4a) | .25·.5+.125 = .25; 3·(−.5)+.25 → 0; 7.75 → 1 | **ffma.sat** |
+| a264 / a267 (0x7e) | B & ~A on all three input sets; 7 & ~10 = 5 | **bitop**, o1 = 0x20 = and-not truth table (G13 opcode) |
+| a2084 / a2080 / a2083 (0x0e) | 0x3fc00000+0x40200000 = 0x7fe00000; 7+3 = 10; r4+1 | **iadd** (reg, imm) |
+| a2345 / a2346 / a2342 (0x0e) | 7·3 = 21; 7·3+100 = 121; 7·20+3 = 143 (mod 2³²) | **imul / imad / imad by immediate** |
+| a579 (0x3e) | 0x3fc00000 → 8; 7 → 3 | **popcount** |
+| a714, a706, a7662, a705, a703 (0x2e/0x6e) | (b:a)>>16; (7:0)>>3 = 0xe0000000; (7:0)>>8; (1:0)>>r4 | **funnel shift right** (G13 extr) |
+| a1789 (0x1a) | true only for equal (5,5) and flushed denormals (7,3); NaN false; −1.0 vs −2.0 false | **fcmpsel.eq** a == b ? c : d, denormals flushed |
+| a3408 (0x1e) | true only for 5 == 5; 7,3 false (no flush) | **icmpsel.eq** |
+| a1788, a1790; a3401–a3407 | consistent with eq; only "false" results for most | fcmpsel / icmpsel, condition unproven |
+| a1033 (0x0a) | 0 for every input | unknown (single-source fadd sibling) |
+| a2274, a2275 (0x5e), a1006 (0x2a) | they and every later store in the kernel never write; the job completes | exec-mask control (threads switched off); not a hang |
+
+* The 0x1a = fmadd hint (Addendum 13) was wrong: 0x1a/0x1e are the
+  float/int compare-select pair (G13 has them at 0x02/0x12). The condition
+  field was not found: o1 (0x20/0) changes nothing.
+* The disassembler appends these as `# fadd.sat a, b` comments (apple.py
+  `PROVEN`); the `a<N>` text stays exact and assembles unchanged.
+* **Next probes:** compare conditions (vary `ounk` and the fixed slots
+  over corpus values); a1033; the 0x5e/0x2a exec-mask ops (store before and
+  after, then re-enable with a G13-like pop); 16-bit forms; 0x46 (15 % of
+  the corpus, no probe yet: its encodings have no plain 32-bit
+  destination).
