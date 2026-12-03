@@ -2293,3 +2293,26 @@ override with `--cmd-len`).
 - The `switch_vm` hook (root[0], +0x17030/+0x17038, +0x17020 = 4) is proven;
   the `write_out` hook makes results visible by the time the fence signals.
 - No write-out failure or invalidation warning in dmesg.
+
+### 18:40 device: the clean series works on its own kernel (fresh RAM boot)
+
+The clean branch `pr/t8015-gpu-compute` (13 commits on OrchardLinux/linux
+main `5c1cf8f5`, tip `d3ff40fb`) was booted with `orchard run … --kernel
+~/projects/OrchardLinux/trees/pr-t8015-gpu --no-build --busy-cpu`. Its
+powervr (`powervr-clean.ko` `0919f365`) doesn't load into the old-base
+kernel (`of_devfreq_cooling_register` missing).
+
+- At boot the GPU node, now on in t8015.dtsi, probed and failed cleanly
+  with `-ENOENT` (no firmware in RAM yet), as expected.
+- With the firmware in /run/gfxfw (`device/gpu-clean.sh`), userspace jobs
+  through the powervr uAPI only, no debugfs, no parameters:
+
+| threads | tg | op | fence | result |
+|---|---|---|---|---|
+| 32 | 32 | in + 1 | 7.5 ms (first job: firmware start) | 32/32 |
+| 1024 | 32 | in + 1 | 2.8 ms | 1024/1024 |
+| 4096 | 64 | 3·in + 5 | 2.7 ms | 4096/4096 |
+| 4096 | 1024 | in + 1 | 2.7 ms | 4096/4096 |
+| 4096 | 256 | 3·in + 5 | 2.7 ms | 4096/4096 |
+
+There were no kernel errors, the battery read 33.5 → 33.6 C, and rmmod was clean.
