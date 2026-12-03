@@ -5,8 +5,8 @@ compute context, DRM_IOCTL_PVR_SUBMIT_JOBS and a syncobj fence.
 
     g10p-uapi.py [-n THREADS] [-t TG] [--op 0|1] [--cmd-len N]
 
-Needs the module loaded with g10p_code_base = the USC code heap's base
-(0x2c00000000) and g10p_vm_switch=1 (the job runs on a userspace VM).
+The clean driver (pr/t8015-gpu-compute) needs nothing more; the DEBUG one
+needs g10p_code_base=0x2c00000000 and g10p_vm_switch=1.
 
 USC heap +0x0:      ESL program (LoadShader of +0x40, stop)
          +0x40:     the add kernel (g10p_asm.add_kernel)
@@ -98,7 +98,10 @@ def main():
     dev = Dev(render_node())
     H = heaps(dev)
     usc, gen = H[HEAP_USC_CODE][0], H[HEAP_GENERAL][0]
-    cb = int(open('/sys/module/powervr/parameters/g10p_code_base').read())
+    try:    # the DEBUG driver's parameter; the clean driver fixes it at the USC heap
+        cb = int(open('/sys/module/powervr/parameters/g10p_code_base').read())
+    except FileNotFoundError:
+        cb = usc
     print('g10p-uapi: USC heap %#x, general %#x, g10p_code_base %#x' % (usc, gen, cb))
     if cb != usc:
         raise SystemExit('load the module with g10p_code_base=%#x' % usc)
