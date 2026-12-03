@@ -2273,3 +2273,23 @@ override with `--cmd-len`).
   control-stream dumps without the device.
 - `gpu/tools/a10/tools/pvr-compute-test.c`: the A10 uAPI client that
   `g10p-uapi.py` follows.
+
+### 18:11 device: minimal AND proper paths work (same boot, 33.0-33.1 C, no hang, no errors)
+
+`powervr-vm.ko` `5221c1fe`, `device/gpu-proper.sh`:
+
+| load | test | result |
+|---|---|---|
+| defaults | `g10p-run.py` 32/32, 4096/64, 4096/256 op 1 | all correct (automatic write-out) |
+| defaults | `--vmtest` 1024/32: kernel VM, second VM, kernel VM | **all 3 correct**: VM switch + TLB invalidation work |
+| `g10p_code_base=0x2c00000000 g10p_vm_switch=1` | `g10p-run.py` 1024/32 | correct at the new code base |
+| same | **`g10p-uapi.py` 1024/32** | **fence after 2.8 ms, 1024/1024 correct** |
+| same | `g10p-uapi.py` 4096/64 op 1 | fence after 2.7 ms, 4096/4096 correct |
+
+- **The first userspace G10P compute jobs**, through the stock powervr uAPI
+  (CREATE_VM_CONTEXT, CREATE_BO/VM_MAP in the general and USC heaps,
+  CREATE_CONTEXT, SUBMIT_JOBS, syncobj): the 36-byte A10 compute command
+  stream is right for T8015's feature set.
+- The `switch_vm` hook (root[0], +0x17030/+0x17038, +0x17020 = 4) is proven;
+  the `write_out` hook makes results visible by the time the fence signals.
+- No write-out failure or invalidation warning in dmesg.
