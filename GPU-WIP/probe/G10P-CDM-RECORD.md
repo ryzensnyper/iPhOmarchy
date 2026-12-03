@@ -2092,3 +2092,23 @@ integer add/shift taken from Apple's compute kernels; then words 5-7
 `g10p_rec_word=2` with `g10p_rec_val` = 8 and 32 (slots 0..7 / 0..31 = 0..31),
 then threadgroup words 5-7 with Lu (the record override takes one word at a
 time: word 5 = 4 with grid 1 may be invalid, so run it last).
+
+### 17:10 14Lv on device: FIRST PARALLEL COMPUTE KERNEL (same boot, 35.3 C, no hang, no errors)
+
+`powervr-14lv.ko` `af87349074f36788`, `-f 0x40`, every job completed:
+
+| run | result |
+|---|---|
+| Lv, 1 thread (x2) | slot 0 = 0, rest untouched |
+| Lv, rec word 2 = 8 | **slots 0..7 = 0..7** |
+| Lv, rec word 2 = 32 | **slots 0..31 = 0..31** |
+| Lu, rec word 5 = 4 | SR 8 (dispatch_threads_per_threadgroup.x) = 4; SR 4 (threads_per_threadgroup.x) still 1; positions 0 |
+
+- **The register-offset store works as on G13:** `45 01 04 00 00 d0 12 00` =
+  store r0 → [r2:r3 + r0 × 4] (offset register in 16-bit halves at bits
+  20..23 | 32..35 << 4, `Ot` = 0, scaled by the i32 element size).
+- **32 threads each wrote their own word**: get_sr, the per-thread address
+  and the write-out all work across a grid.
+- Record word 5 feeds SR 8 (the dispatch threadgroup size) but not SR 4,
+  and with word 2 = 1 only one thread ran. The threadgroup size probably
+  needs the header word too (the ComputeProgramVariant formula, notes 11-30).
