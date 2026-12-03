@@ -2189,3 +2189,26 @@ pages are write-combined and the host writes before the kick).
 - `device/gpu-14lz.sh` runs, safest first: (32, 32), (1024, 32),
   (4096, 32), (4096, 64), (4096, 256), (4096, 64, op 1), and last
   (4096, 1024), the largest threadgroup and the likeliest to be rejected.
+
+### 17:42 14Lz on device: 4096 threads, every word correct (same boot, 33.2-33.3 C, no hang, no errors)
+
+`powervr-14lz.ko` `bd3aaca90e4ece80`, `device/gpu-14lz.sh`:
+
+| threads | threadgroup | op | result |
+|---|---|---|---|
+| 32 | 32 | in + 1 | 32 / 32 correct, nothing beyond n |
+| 1024 | 32 | in + 1 | 1024 / 1024 |
+| 4096 | 32 | in + 1 | 4096 / 4096 |
+| 4096 | 64 | in + 1 | 4096 / 4096 |
+| 4096 | 256 | in + 1 | 4096 / 4096 |
+| 4096 | 64 | **3 · in + 5** | 4096 / 4096 |
+| 4096 | 1024 | in + 1 | 4096 / 4096 |
+
+- Distinct per-word inputs, so no thread read or wrote another's slot; no
+  stray writes past n.
+- **Shift-add confirmed:** `0e 0a c2 c2 15 01` = r1 = r1 + (r1 << 1); the
+  `15 01` modifier word = shift by 1 (with register-type sources).
+- Threadgroups up to 1024 accepted (record word 5).
+- The battery didn't warm (33.2 → 33.3 C) at the lowest perf state.
+- The job counter restarted at the 6th config (runtime suspend in between);
+  it made no difference.
