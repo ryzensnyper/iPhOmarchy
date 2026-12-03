@@ -2700,3 +2700,27 @@ a multiply by zero, or it isn't an arithmetic result at all. Unresolved.
   and-not for a264/a267 but and for a313.
 * With rounds 1–6, 54.6 % of all corpus units are device-named. The XML
   forms (load/store/wait/mov/stop) come on top of that.
+
+## Addendum 19 (2026-12-04): probe round 7: neg/abs, 8-bit float immediates
+
+2 jobs, 18 probes, all fences signalled, no kernel errors, 34.2 → 34.3 °C
+(log `round7-2026-12-04.txt`).
+
+**Source modifiers (encoders 0x1bcbb4e00/4f04/5218):** value bit 9 (MCOperand
+modifier bit 1) = **neg**, bit 8 (modifier bit 2) = **abs**. fmul a1645
+with r5 = 2: `r4.m1`: 1.5 → −3, −1.5 → 3; `r4.m2`: 1.5 → 3, −1.5 → 3. On
+the second source with r5 = −2: `.m1` → 3, `.m2` → 3. Printed as
+`.neg`/`.abs`.
+
+**Type 0 in a 0x1bcbb4ff0 slot is an 8-bit float immediate** in the G13
+format (sign bit 7; e = bits 4–6; m = bits 0–3; e = 0: m/64, else
+(16 + m)·2^(e−7)). fmul16 a906 with r4l = 1.5: 0x30 → 1.5, 0x40 → 3.0,
+0x48 → 4.5, 0xa0 → −0.75. So a962's `o4 = 0x80` is −0.0, and a962 is
+`fadd x, −0.0` into a 16-bit register: the fp32 → fp16 conversion idiom.
+Printed as `1.0f`, `-0.5f`, … (all 256 values round-trip).
+
+**Type 0 in a 0x1bcbb4f04 slot is not an immediate:** fmul a1645 r4 = 1.5
+with o4 = 0x30/0x40/0x48/0xa0/0x20/0x00 gave unrelated values (−4.2e−17,
+1.1e−19, …). That fits a uniform-register read (never set by our harness),
+i.e. Addendum 13's "uniform" kind. 32-bit float constants therefore come
+from uniforms or 32-bit movs, as in the corpus (`d2 … mov`).

@@ -52,12 +52,26 @@ _MODS = ((10, '.sx'), (15, '.m6'), (16, '.m7'), (17, '.m8'))
 # Custom source encoders (KB Addendum 13): value bit -> modifier-operand bit.
 # 0x1bcbb4e00 (16-bit) / 4f04 (32-bit) / 5218: bit 8 = m2, bit 9 = m1.
 # 0x1bcbb4ff0: bits 8-10 = m29-m31.
+# Device-proven (round 7): modifier bit 1 = neg, bit 2 = abs.
 _CMODS = {
-    '0x1bcbb4e00': ((8, '.m2'), (9, '.m1')),
-    '0x1bcbb4f04': ((8, '.m2'), (9, '.m1')),
-    '0x1bcbb5218': ((8, '.m2'), (9, '.m1')),
+    '0x1bcbb4e00': ((8, '.abs'), (9, '.neg')),
+    '0x1bcbb4f04': ((8, '.abs'), (9, '.neg')),
+    '0x1bcbb5218': ((8, '.abs'), (9, '.neg')),
     '0x1bcbb4ff0': ((8, '.m29'), (9, '.m30'), (10, '.m31')),
 }
+# 0x1bcbb4ff0 slots: type 0 = 8-bit float immediate (round 7, G13 format).
+_FIMM = {'0x1bcbb4ff0'}
+
+
+def _fimm(n):
+    sign = -1.0 if n & 0x80 else 1.0
+    e, m = (n >> 4) & 7, n & 0xF
+    return sign * (m / 64.0 if e == 0 else (0x10 | m) * 2.0 ** (e - 7))
+
+
+_FIMM_TEXT = {n: repr(_fimm(n)) + 'f' for n in range(256)}
+_FIMM_VAL = {t: n for n, t in _FIMM_TEXT.items()}
+
 # Uniform-only encoders: a 9-bit uniform index (G13 type 01xx), nothing else.
 _UNIFORM = {'0x1bcbb4bbc', '0x1bcbb4d4c'}
 
@@ -117,6 +131,8 @@ def fmt_operand(meta, v):
             return None
         typ, reg = v >> 11 & 3, v & 0xFF
         mods = ''.join(n for b, n in mods if v >> b & 1)
+        if typ == 0 and meta.get('fn') in _FIMM:
+            return _FIMM_TEXT[reg] + mods
         if typ == 0:
             return f'{reg}' + mods if enc == 'src' else None
         r = _reg(reg, rc == 'GPR32')
@@ -126,7 +142,12 @@ def fmt_operand(meta, v):
 
 def parse_operand(meta, t):
     t = t.strip()
-    if t.startswith(('0x', '-')) or t.isdigit():
+    base = t
+    for _, n in reversed(_mods(meta)):
+        if base.endswith(n):
+            base = base[:-len(n)]
+    fimm = meta.get('fn') in _FIMM and base in _FIMM_VAL     # float immediate, below
+    if not fimm and (t.startswith(('0x', '-')) or t.isdigit()):
         return int(t, 0)
     enc, rc = meta.get('enc'), meta.get('rclass')
     if enc in ('value', 'regenc') and rc in ('GPR32', 'GPR16'):
@@ -146,6 +167,8 @@ def parse_operand(meta, t):
                 t, v = t[:-len(n)], v | 1 << b
         if t.isdigit() and enc == 'src':          # immediate, type 0
             return v | int(t)
+        if t in _FIMM_VAL and meta.get('fn') in _FIMM:
+            return v | _FIMM_VAL[t]
         typ = {'$': 2, '^': 3}.get(t[:1], 1)
         r = _parse_reg(t[1:] if typ > 1 else t)
         if r and r[1] == (rc == 'GPR32'):
