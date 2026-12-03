@@ -2348,3 +2348,60 @@ operand count. Use them to name instruction families (match base bits ⊆
 word, most specific) and to extend `G10P.xml` beyond today's 4–15 % byte
 coverage. The getBinaryCodeForInstr switch (0x1bcbace2c, opcode−0x106) holds
 the operand field positions.
+
+## Addendum 11 (2026-12-03, night): every G10 operand field from Apple's encoder
+
+**Method.** AGX2 `getBinaryCodeForInstr` (0x1bcab45dc–0x1bcb78000, about
+200 k instructions) starts from the opcode's InstBits. It then switches on
+`opcode − 0x106` (table 0x1bcbace2c, base 0x1bcab4750) to code that, for each
+operand:
+
+* calls an operand encoder: `getMachineOpValue` 0x1bcbb4af8 with
+  `x1 = &MI.Operands[i]`, or a custom encoder taking the operand index in
+  `w2` (0x1bcbb5578 also takes extra indices in `w4`–`w6`);
+* or inlines the encoder: it reads the MCOperand kind byte (1 = register,
+  2 = immediate, otherwise a fixup), its value at +8, or the register
+  encoding table;
+* then extracts bits (`ubfx`/`and`/`lsr`/`ldrb [p,#k]`) and ORs them into
+  word 0 or word 1 of the 96-bit APInt after clearing the field.
+
+The APInt is always 96 bits, so the walk takes the > 64-bit paths.
+`apple_tables.py` follows each G10 opcode's case symbolically over
+llvm-objdump text. It runs nothing, and its values are bit pieces (slot,
+src bit, width, position). Pitfalls fixed on the way:
+
+* custom encoders get their index in `w2`;
+* byte loads at an offset (`ldrb w,[p,#1]` = bits 8–15);
+* a `memset` that clears only the upper words must not wipe a stored value;
+* tail-merged code reloads `x20` as the data pointer.
+
+**Result.** 2 789 G10 opcodes fall into 2 275 distinct encodings, each with
+a base, a length rule and operand fields.
+
+* Over the whole corpus (897 859 non-padding units), the most specific
+  encoding explains **every** set bit of every unit: each one is a base bit,
+  a field bit or a length bit.
+* Re-encoding from (encoding, operand values) with Apple's shortening rule
+  reproduces **every unit byte for byte**.
+* In the disassembler, every corpus byte is now an XML form or an Apple
+  encoding (no `.hword`), and disasm → asm stays byte-exact.
+
+**Cross-checks against the device:**
+
+| form | Apple encoding |
+|---|---|
+| mov | o0 = destination, 8 bits at bit 8 in half-register units (r1 = 2); o1 bit 5 → bit 7 (32-bit); o2 = imm32 at bit 16 |
+| get_sr | the special-register field is split: bits 16–21, 26–27 and 29 |
+| load/store | registers at bits 10–15 + 40–41, offset at 20–23 + 32–35 + 56–63, base at 16–19 + 36–39: the XML's positions |
+
+The one bit the XML doesn't describe is **bit 31 of loads and stores**,
+which is an operand bit (bit 20 of the address operand's encoding).
+
+**Licensing line.** The generated table is derived from Apple's binary, so it
+stays in `~/.cache/g10p-isa/` and is never committed. Only the extractor (which
+checks the dylib's sha256) and the generic runtime are in git.
+
+**Next:** give the slots meaning. Map each encoder (0x1bcbb4af8 register/imm,
+0x1bcbb5578 source with modifiers, 0x1bcbb4bbc/4c70/4e00/4f04/4ff0/5218)
+to an operand type. Then cluster encodings into families and turn the common
+ones (ALU, compare/select, texture, varying) into named `G10P.xml` forms.

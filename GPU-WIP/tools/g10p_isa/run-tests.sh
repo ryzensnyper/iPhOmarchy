@@ -3,7 +3,8 @@
 set -eu
 cd "$(dirname "$0")"
 
-python3 -I test-disasm.py test/proven.txt
-python3 -I test-disasm.py test/candidate.txt
+# The text tests do not depend on a local Apple table (apple_tables.py).
+G10P_APPLE_TABLES=/nonexistent python3 -I test-disasm.py test/proven.txt
+G10P_APPLE_TABLES=/nonexistent python3 -I test-disasm.py test/candidate.txt
 python3 -I test-kernels.py
 python3 -I test-lengths.py

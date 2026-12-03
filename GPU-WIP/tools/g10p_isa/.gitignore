@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+# Local table derived from Apple binaries (apple_tables.py): never commit.
+agx2-g10*.json

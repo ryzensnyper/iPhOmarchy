@@ -60,6 +60,26 @@ branch targets do; `test-lengths.py` checks every device-proven size.
 python3 -I lengths.py 0e0801421100          # length of one instruction
 ```
 
+## Apple encodings (optional, local)
+
+`apple_tables.py` reads your own iOS 16 `libLLVM.dylib` as data and writes a
+table of every G10 opcode's encoding: base bits, length rule, and where
+each operand's bits go (KB Addendum 11). It is derived from Apple's
+binary, so it lives in `~/.cache/g10p-isa/` and **must never be
+committed**; the repository only has the tool. With the table present,
+units the XML does not describe print as `a<opcode> oN=value, ...`
+instead of `.hword`, and `asm.py` encodes them back:
+
+```sh
+python3 -I apple_tables.py /path/to/libLLVM.dylib   # once (needs llvm-objdump)
+python3 -I disasm.py kernel.bin                      # e.g. "a2145 o0=0x802, o1=0x0, o2=0x1"
+```
+
+On the corpus this decodes every byte (XML forms 4–15 %, the rest Apple
+encodings, no `.hword`), and disassemble → assemble stays byte-exact.
+The names are AGX2 opcode numbers and MCInst operand indices; what each
+operand means is the next step.
+
 ## Corpus tools
 
 ```
@@ -76,7 +96,8 @@ fragment):
 - every object tiles from word 0 to the end, exactly (1 293/1 293);
 - disassemble → assemble reproduces every byte (1 293/1 293);
 - XML forms cover 10.5 % / 14.6 % / 9.3 % / 4.1 % of the bytes; the rest
-  is printed as `.hword` units of the right length.
+  is printed as Apple encodings (with the local table) or as `.hword`
+  units of the right length.
 
 ## Usage
 

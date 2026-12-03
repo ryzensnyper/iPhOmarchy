@@ -38,7 +38,7 @@ def main():
     bad_tile = 0
     bad_roundtrip = 0
     bad_bits = 0
-    total = known = 0
+    total = known = table = raw = 0
 
     for name, blob in objs:
         words = list(int.from_bytes(blob[i:i + 2], 'little')
@@ -63,13 +63,18 @@ def main():
             bad_bits += 1
 
         total += len(blob)
-        known += len(blob) - 2 * sum(
-            text.count('0x') for _, _, text in lines
-            if text.startswith('.hword'))
+        for _, ln, text in lines:
+            if text.startswith('.hword'):
+                raw += ln
+            elif text.split(' ', 1)[0][1:].isdigit() and text[0] == 'a':
+                table += ln
+            else:
+                known += ln
 
-    print(f'{len(objs)} objects, {total} bytes, '
-          f'{known}/{total} bytes in XML forms '
-          f'({100.0 * known / total:.1f}%)')
+    print(f'{len(objs)} objects, {total} bytes: '
+          f'XML forms {100.0 * known / total:.1f}%, '
+          f'Apple table {100.0 * table / total:.1f}%, '
+          f'.hword {100.0 * raw / total:.1f}%')
 
     if bad_tile or bad_roundtrip or bad_bits:
         print(f'Fail: {bad_tile} untiled, {bad_roundtrip} round-trip, '

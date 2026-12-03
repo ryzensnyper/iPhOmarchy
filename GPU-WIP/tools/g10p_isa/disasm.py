@@ -14,6 +14,7 @@ import binascii
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from isa import isa
 import lengths
+import apple
 
 
 def match_instr(raw):
@@ -152,6 +153,9 @@ def decode_one(raw_in):
         # No XML form.  Use the length model so the walker advances by a
         # whole instruction, and keep every word so the text reassembles.
         length = lengths.length_of_raw(raw_in)
+        a = apple.text((raw_in & ((1 << (8 * length)) - 1)).to_bytes(length, 'little'))
+        if a is not None:
+            return length, a, []
         words = lengths.words_of(raw_in, length)
         return length, '.hword ' + ', '.join(f'0x{w:04x}' for w in words), []
 

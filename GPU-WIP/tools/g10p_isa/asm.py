@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from isa import isa
+import apple
 
 
 class AsmError(Exception):
@@ -348,6 +349,14 @@ def assemble_line(line):
         for a in args:
             out += (_imm_value(a) & 0xffff).to_bytes(2, 'little')
         return bytes(out)
+
+    if apple.table() and mnemonic.startswith('a') and mnemonic[1:].isdigit():
+        try:
+            out = apple.assemble(mnemonic, args)
+        except ValueError as e:
+            raise AsmError(str(e))
+        if out is not None:
+            return out
 
     if mnemonic == '.word':
         out = bytearray()
