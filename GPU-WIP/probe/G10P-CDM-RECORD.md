@@ -2071,3 +2071,24 @@ stores landed (job 2 = the first shader job after load, and it landed this time)
 Next (offline): per-thread stores, address = base + 4 * SR80, using an
 integer add/shift taken from Apple's compute kernels; then words 5-7
 (threadgroup size).
+
+### Offline 12-03 ~17:20: per-thread store built (14Lv)
+
+- Apple's compute kernels compute addresses with 6-byte G10P `iadd`s
+  (FaceBundles ends `0e 08 c2 c6 1a 04` + vec4 store `45 29 02 01 00 c8 f2 00`);
+  the 64-bit iadd form isn't decoded yet. VectorKit's kernel writes an image
+  (`31 01 18 08 …`), not memory.
+- No ALU needed for a first parallel store: G10P's store layout has matched
+  G13 in every field proven so far, and G13's offset field (bits 20..23 |
+  32..35 << 4, `Ot` = bit 24 clear) names a register (16-bit halves), scaled
+  by the element size. Apple's corpus has 22 `At=0/Ot=0` stores.
+- **14Lv** (`powervr-14lv.ko` `af87349074f36788`, DEBUG `52713b635913`):
+  `r0 = get_sr 80`, store `45 01 04 00 00 d0 12 00` = r0 → [r2:r3 + r0], r2 =
+  data + 0x3400. Expected with element scaling: thread n writes n to slot n.
+  Without scaling: overlapping bytes in slots 0..n/4 (still inside the page).
+  The checker decodes it (Ot = 0 → `+ r0`) and is otherwise clean.
+
+**Next device round:** Lv twice (1 thread → slot 0 = 0), then
+`g10p_rec_word=2` with `g10p_rec_val` = 8 and 32 (slots 0..7 / 0..31 = 0..31),
+then threadgroup words 5-7 with Lu (the record override takes one word at a
+time: word 5 = 4 with grid 1 may be invalid, so run it last).

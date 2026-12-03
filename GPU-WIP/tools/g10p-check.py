@@ -18,7 +18,7 @@ import os, re, subprocess, sys, tempfile
 SRC = sys.argv[1]
 WANT = sys.argv[2:]
 FUNCS = ['g10p_mov_d2', 'g10p_wide', 'g10p_chain', 'g10p_chain2', 'g10p_chain4',
-         'g10p_code_window', 'g10p_store_tag', 'g10p_reg_dump', 'g10p_sr_list', 'g10p_sr_dump']
+         'g10p_code_window', 'g10p_store_tag', 'g10p_reg_dump', 'g10p_sr_list', 'g10p_sr_dump', 'g10p_tid_store']
 
 # The tests: name -> (C call, temp-register chunks, note)
 TESTS = {
@@ -52,6 +52,7 @@ TESTS = {
     'Lr':  ('g10p_store_tag(k, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET, 3)', 2, 'known good (16:3x)'),
     'Ls':  ('g10p_store_tag(k, PVR_APPLE_GPU_DATA + G10P_DATA_TARGET + 0x124, 3)', 2, 'known good (16:3x)'),
     'Lu':  ('g10p_sr_dump(k)', 2, 'get_sr dump'),
+    'Lv':  ('g10p_tid_store(k)', 2, 'per-thread store, register offset'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
@@ -175,7 +176,7 @@ def decode(b, chunks):
                 name, {2: '32'}.get(F, '?F%d' % F), bin(mask)[2:],
                 ('r%d..r%d' % (regs[0], regs[-1]) if Rt else 'halves %d' % R),
                 '->' if store else '<-', 'u' if At else 'r', '%d:r%d' % (A2, A2 + 1) if not At else A,
-                ('imm %d' % O) if Ot else 'reg')
+                ('imm %d' % O) if Ot else 'r%d' % (O // 2))
             lines.append('%04x  %s  %s' % (i, b[i:i + 8].hex(' '), desc))
             if not Rt:
                 issues.append('%04x: 16-bit register data (bit 49 clear)' % i)
@@ -194,8 +195,13 @@ def decode(b, chunks):
                         issues.append('%04x: %s at VA %#x, outside the code window (USC data-page loads read junk: 14L4/14L6)' % (i, name, va))
                 else:
                     lines[-1] += '   (VA from a load)'
-            if not Ot or O:
-                issues.append('%04x: offset not immediate 0' % i)
+            if Ot and O:
+                issues.append('%04x: immediate offset %d' % (i, O))
+            if not Ot:
+                if O % 2:
+                    issues.append('%04x: offset register O = %d is an odd half' % (i, O))
+                use(O // 2, '%04x: offset register' % i)
+                issues.append('%04x: INFO register offset r%d (G13 form, unproven on G10P)' % (i, O // 2))
             if store:
                 for r in regs or []:
                     use(r, '%04x: store data' % i)
