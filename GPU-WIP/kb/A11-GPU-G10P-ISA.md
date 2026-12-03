@@ -2636,3 +2636,34 @@ store of 0x2222 to slot 32 + tid.
   "Apple ending" our proven kernels have always used.
 * The disassembler prints `# if_icmp.ult a, b`, `# else_icmp.…`,
   `# pop_exec`.
+
+## Addendum 17 (2026-12-04): probe round 5: jmp_exec_none, 16-bit sources, a1033
+
+4 jobs, all fences signalled, no kernel errors, 32.2 → 32.3 °C (log
+`round5-2026-12-04.txt`).
+
+**jmp_exec_none (a573, `20c0 …`, 6 bytes)**: the offset is in bytes from
+the jump's own start (`o0`, bits 17–47 = offset >> 1). Kernel: `if_icmp.ult
+tid, LIM; jmp_exec_none L; pop_exec; store 0x3333; L: pop_exec; store
+0x2222`. LIM 16 (threads active): not taken, all 32 threads stored 0x3333
+and 0x2222. LIM 0 (none active): taken, no 0x3333, all 0x2222. Same as
+Apple's two jumps in the corpus (0x14 + 0x190 and 0x28 + 0x17c both land
+on the pop_exec at 0x1a4).
+
+**16-bit integer sources zero-extend; source bit 10 sign-extends.**
+
+| encoding | inputs | plain | with bit 10 |
+|---|---|---|---|
+| a2094 (16 + 16) | 0xffff + 1 | 0x10000 | 0 |
+| a2094 (16 + 16, bit on o4) | 1 + 0xffff | 0x10000 | 0 |
+| a2086 (32 + 16) | 5 + 0xffff | 0x10004 | 4 |
+| a2092 (16 high half + 32) | 0xfffe + 10 | 0x10008 | 8 |
+
+So the 'src' encoder's modifier bit 3 (value bit 10) is sign-extend, as in
+G13's integer sources. The disassembler now prints it as `.sx` (it was `.m3`
+in Addenda 11–13).
+
+**a1033 / a1039 / a1057** (0x0a, the second operand fixed in base bits):
+0 for 100, −100, 0.5 and 1e30. With saturation, any constant addend above
+−99 would give 1.0 for 100, so it's not fadd with a constant: it acts like
+a multiply by zero, or it isn't an arithmetic result at all. Unresolved.

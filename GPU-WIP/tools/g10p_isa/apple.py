@@ -46,7 +46,8 @@ def _parse_reg(t):
     return n, m.group(2) == ''
 
 
-_MODS = ((10, '.m3'), (15, '.m6'), (16, '.m7'), (17, '.m8'))   # modifier-operand bits
+# Modifier-operand bits; bit 10 = sign-extend a 16-bit source (round 5).
+_MODS = ((10, '.sx'), (15, '.m6'), (16, '.m7'), (17, '.m8'))
 
 # Custom source encoders (KB Addendum 13): value bit -> modifier-operand bit.
 # 0x1bcbb4e00 (16-bit) / 4f04 (32-bit) / 5218: bit 8 = m2, bit 9 = m1.
@@ -65,7 +66,7 @@ def _mods(meta):
     return _MODS if meta.get('enc') == 'src' else _CMODS.get(meta.get('fn'), ())
 
 
-# Device-proven meanings (probe rounds 1-4, 2026-12-04, KB Addenda 14-16).
+# Device-proven meanings (probe rounds 1-5, 2026-12-04, KB Addenda 14-17).
 # Printed as a trailing comment only; the a<N> text stays the source of truth.
 PROVEN = {
     'a934': 'fadd.sat a, b', 'a1135': 'ffma.sat a, b, c',
@@ -80,6 +81,8 @@ PROVEN = {
     'a814': 'fadd16', 'a906': 'fmul16', 'a846': 'ffma16',
     'a2311': 'if_icmp.{c:o2} a, b (r0 = exec counter)',
     'a2274': 'else_icmp.{c:o2} a, imm', 'a628': 'pop_exec',
+    'a573': 'jmp_exec_none (offset from this instruction)',
+    'a2094': 'iadd a16, b16', 'a2086': 'iadd a, b16', 'a2092': 'iadd a16, b',
     'a3401': 'icmpsel (cond?)', 'a3402': 'icmpsel (cond?)', 'a3403': 'icmpsel (cond?)',
     'a3404': 'icmpsel (cond?)', 'a3405': 'icmpsel (cond?)', 'a3406': 'icmpsel (cond?)',
     'a3407': 'icmpsel (cond?)',
