@@ -2564,3 +2564,46 @@ Inputs were r4/r5/r6/r9 (a/b/c/d).
   after, then re-enable with a G13-like pop); 16-bit forms; 0x46 (15 % of
   the corpus, no probe yet: its encodings have no plain 32-bit
   destination).
+
+## Addendum 15 (2026-12-04): probe round 3: conditions, fp16, 0x5e
+
+24 jobs, 100 probes, all fences signalled, no kernel errors, 31.8 → 32.0
+°C, clean rmmod (log `round3-2026-12-04.txt`).
+
+**Compare conditions** live in `ounk` (icmpsel 0x1e: 3 bits at bit 35;
+fcmpsel 0x1a: 3 bits from byte-0 bit 5 up). This is the G13 encoding exactly:
+
+| value | icmpsel (5,5 / 7,3 / 3,7 / −1,1) | fcmpsel (2.5,2.5 / 2.5,1.5 / 1.5,2.5 / NaN,1) |
+|---|---|---|
+| 0 | eq (T F F F) | eq (T F F F) |
+| 1 | ult (F F T F) | lt (F F T F) |
+| 2 | ugt (F T F T) | gt (F T F F) |
+| 3 | never (F F F F) | ltn (F F T F) |
+| 4 | seq (T F F F) | ne, ordered (F T T F) |
+| 5 | slt (F F T T) | ge (T T F F) |
+| 6 | sgt (F T F F) | le (T F T F) |
+| 7 | never | gtn (F T F F) |
+
+NaN compares false under every float condition. The 0x1a "bit 5 is an
+operand field" observation (Addendum 13) is this condition field.
+
+**fp16** (16-bit registers, low halves; the high half of r7 kept its
+sentinel, so only the 16-bit destination is written):
+
+| encoding | (.25,.5,.125) | (3,−.5,.25) | (1.5,2.5,4) | meaning |
+|---|---|---|---|---|
+| a814 (0x06) | .75 | 2.5 | 4.0 | **fadd16** |
+| a906 (0x46) | .125 | −1.5 | 3.75 | **fmul16** |
+| a846 (0x46) | .25 | −1.25 | 7.75 | **ffma16** |
+
+No saturation and o1 (0/0x20) has no effect. These three are the most
+frequent units in the fragment corpus (73 k / 59 k / 58 k).
+
+**a2274 (0x5e)**: with every condition o2 ∈ {0,1,2,4,5,6} and r4 ∈
+{0, 1, −1} against 0, neither its destination store nor a later marker
+store happened, and the job completed. So it is not a plain if-compare; it
+switches off threads that start out active, like G13's else/while
+exec-mask ops. Its pairing (push/pop) is next, from corpus sequences.
+
+The disassembler names the conditions from the field
+(`# icmpsel.slt a, b ? c : d`) and the fp16 ops.
