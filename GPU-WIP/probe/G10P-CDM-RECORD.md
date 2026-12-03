@@ -2043,3 +2043,31 @@ G13-style 0x72 in the census) or a USC/PDS setup step we don't do yet.
 `data + 0x3400 + 4k` in Apple's `62 00 SS XX` form (r0 zeroed first).
 Next on device: Lu twice (first-job miss), then with `g10p_rec_word=2
 g10p_rec_val=4` and `=3/3`. Expected with 1 thread: positions 0, sizes 1.
+
+### 17:05 14Lu on device: get_sr WORKS (same boot, 33.0 C, no hang, no errors)
+
+`powervr-14lu.ko` `482744e715205beb`, `-f 0x40`, all 4 jobs completed, all 20
+stores landed (job 2 = the first shader job after load, and it landed this time):
+
+| SR | 1 thread | rec word 2 = 4 | rec word 3 = 3 |
+|---|---|---|---|
+| 80 thread_position_in_grid.x | 0 | **3** | 0 |
+| 81 thread_position_in_grid.y | 0 | 0 | **2** |
+| 82 .z | 0 | 0 | 0 |
+| 0 threadgroup_position_in_grid.x | 0 | **3** | 0 |
+| 1 threadgroup_position_in_grid.y | 0 | 0 | **2** |
+| 4-6 threads_per_threadgroup | 1 1 1 | 1 1 1 | 1 1 1 |
+| 8-10 dispatch_threads_per_threadgroup | 1 1 1 | 1 1 1 | 1 1 1 |
+| 52 thread_index_in_simdgroup | 0 | 0 | 2 |
+| 48-51, 53, 20 core, 21 vm_slot | 0 | 0 | 0 |
+
+- **G10P get_sr = `62 DD SS XX` confirmed**, SR numbering as G13.
+- **CDM record words 2/3 = grid x/y in threads** (with threadgroups of 1:
+  4 groups → the last writer was thread/group 3). Several threads ran: the
+  first multi-thread dispatch.
+- SR 52 = 2 for the y grid: threadgroups of one thread seem to share a SIMD
+  group along y but not x? To check with real threadgroup sizes (words 5-7).
+
+Next (offline): per-thread stores, address = base + 4 * SR80, using an
+integer add/shift taken from Apple's compute kernels; then words 5-7
+(threadgroup size).
