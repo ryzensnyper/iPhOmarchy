@@ -1917,3 +1917,31 @@ upper word, 0), plus a 2 ms wait after the host write-out (`14lt`,
   context state's `CTX_ID`): the id field selects which context to write
   out, and our jobs run as id 0.
 - Open: why the first shader job after 14b loses its store.
+
+### Offline (12-03 ~17:00)
+
+- **Apple's register-base stores** (`At=0, Ot=1`) use A = 2, 6, 10, 14 with a
+  flag nibble 4 or 8 at bits 40..43 (ours: A = 4, nibble 0); their address
+  registers come from 64-bit `0e`/`8e` adds or 16-bit moves. Full decode left
+  for later; our recipe works.
+- **No `get_sr`-like opcode (low 7 bits 0x72)** in the corpus census: thread
+  IDs probably come preloaded in registers. That needs a device experiment.
+- **The first-store-after-14b miss is likely a stale USC instruction cache:**
+  14b runs outside the seq script, so no host cache command follows it, and
+  its kernel is a lone `stop` at `esl+0x40`, where the next kernel starts.
+  Every job after a `0x47`/`0x40` write-out ran its new code (Lr right after
+  Ls, same lines). Lr at 16:24 followed only the null job (no USC code) and
+  worked. The 0x101c0 miss followed a flushed job with the same code, so it
+  is real. The firmware sends `0x27` (bit 0x20) at StartCompute when RGX
+  `+0x16058` bit 0 is set: a "code changed" invalidate?
+
+Built (`powervr-14pf.ko` sha `378f9707cfdbde5f`): `g10p_host_preflush=CMD`
+(seq `-p CMD`) writes CMD before the kick.
+
+**Next round** (each line preceded by a lone `gpu-shader14.sh b`):
+1. `-f 0x40 -r Lr` (control: expect a miss);
+2. `-p 0x27 -f 0x40 -r Lr`;
+3. `-p 0x7 -f 0x40 -r Lr`;
+4. `-p 0x20 -f 0x40 -r Lr`.
+A hit in 2-4 names the invalidate a driver must send before each job (or
+whenever kernel code changes).
