@@ -17,7 +17,7 @@ import os, re, subprocess, sys, tempfile
 
 SRC = sys.argv[1]
 WANT = sys.argv[2:]
-FUNCS = ['g10p_mov_d2', 'g10p_wide', 'g10p_chain', 'g10p_chain2', 'g10p_chain4',
+FUNCS = ['g10p_add_expect', 'g10p_mov_d2', 'g10p_wide', 'g10p_chain', 'g10p_chain2', 'g10p_chain4',
          'g10p_code_window', 'g10p_store_tag', 'g10p_reg_dump', 'g10p_sr_list', 'g10p_sr_dump', 'g10p_tid_store', 'g10p_tg_store', 'g10p_add_kernel']
 
 # The tests: name -> (C call, temp-register chunks, note)
@@ -54,8 +54,10 @@ TESTS = {
     'Lu':  ('g10p_sr_dump(k)', 2, 'get_sr dump'),
     'Lv':  ('g10p_tid_store(k)', 2, 'per-thread store, register offset'),
     'Lw':  ('g10p_tg_store(k)', 2, 'threadgroup ids, two register-offset stores'),
-    'Lx':  ('g10p_add_kernel(k, G10P_CODE_BASE + G10P_TARGET)', 2, 'load + iadd + store (known good 17:32)'),
-    'Ly':  ('g10p_add_kernel(k, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x200)', 2, 'as Lx, in[] in the data page'),
+    'Lx':  ('g10p_add_kernel(k, G10P_CODE_BASE + G10P_TARGET, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x80, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x100)', 2, 'load + iadd + store (known good 17:32)'),
+    'Ly':  ('g10p_add_kernel(k, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x200, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x80, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x100)', 2, 'as Lx, in[] in the data page (known good 17:30)'),
+    'Lz':  ('g10p_add_op = 0, g10p_add_kernel(k, 0x1120000000ull, 0x1120004000ull, 0x1120008000ull)', 2, 'as Lx over the 64 KiB buffer'),
+    'Lz3': ('g10p_add_op = 1, g10p_add_kernel(k, 0x1120000000ull, 0x1120004000ull, 0x1120008000ull)', 2, 'out = 3 * in + 5 (Apple shift-add)'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
@@ -91,6 +93,8 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 #define lower_32_bits(x) ((u32)(x))
 #define upper_32_bits(x) ((u32)((u64)(x) >> 32))
 #define BIT(n) (1u << (n))
+#define READ_ONCE(x) (x)
+static unsigned int g10p_add_op;
 static void wr16(u8 *b, u32 o, u16 v) { b[o] = v; b[o + 1] = v >> 8; }
 static void wr32(u8 *b, u32 o, u32 v) { wr16(b, o, v); wr16(b, o + 2, v >> 16); }
 '''
@@ -207,7 +211,7 @@ def decode(b, chunks):
                 if A2 in val and A2 + 1 in val:
                     va = val[A2] | val[A2 + 1] << 32
                     lines[-1] += '   (VA %#x)' % va
-                    if not (0x1100000000 <= va < 0x1200000000 or 0x200000 <= va < 0x210000):
+                    if not (0x1100000000 <= va < 0x1200000000 or 0x200000 <= va < 0x210000):  # code window (incl. 0x1120000000 big buffer) or data page
                         issues.append('%04x: %s at VA %#x, outside the code window (USC data-page loads read junk: 14L4/14L6)' % (i, name, va))
                 else:
                     lines[-1] += '   (VA from a load)'

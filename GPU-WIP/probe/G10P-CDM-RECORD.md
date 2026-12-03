@@ -2169,3 +2169,23 @@ time. Ordinary buffers in the data page are fine for loads too; the 14L4/14L6
 "junk" was most likely the old register model (address pair r1 vs r2:r3), not
 a cache problem. No pre-job invalidate needed for host-written input (the
 pages are write-combined and the host writes before the kick).
+
+### Offline 12-03 ~17:45: scale test built (14Lz)
+
+`powervr-14lz.ko` sha `bd3aaca90e4ece80` (DEBUG `9e33fc754c42`, `75c1625d00a7`):
+
+- **14Lz**: the 14Lx kernel over its own 64 KiB buffer at GPU VA
+  `0x1120000000` (in at +0, out at +0x4000, copy at +0x8000, 4096 words each,
+  in[i] = `i * 0x9e3779b1 ^ 0x13572468`, so every word is distinct).
+  `g10p_big_n` threads (default 1024, max 4096) in threadgroups of
+  `g10p_big_tg` (default 32) = record words 2 and 5. The host checks all
+  4096 words: "Lz: K of N threads correct, W wrong, E words beyond n
+  written" plus the first 6 mismatches.
+- **`g10p_add_op=1`**: out = 3 · in + 5, using passthrough_vertex's exact
+  shift-add (`0e 0a c2 c2 15 01` = r1 = r1 + r1 << 1, only the registers
+  changed from Apple's `0e 12 ca ca 15 01`), then the immediate add with 5.
+- The add kernel takes in/out/copy addresses now. The checker shows Lx/Ly
+  unchanged byte for byte (both known good) and decodes Lz/Lz3.
+- `device/gpu-14lz.sh` runs, safest first: (32, 32), (1024, 32),
+  (4096, 32), (4096, 64), (4096, 256), (4096, 64, op 1), and last
+  (4096, 1024), the largest threadgroup and the likeliest to be rejected.
