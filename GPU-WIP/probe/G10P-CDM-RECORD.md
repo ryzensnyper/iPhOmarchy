@@ -2159,3 +2159,13 @@ out is wrong the iadd immediate type is off.
   - **get_sr** `62 …`;
   - **CDM grid and threadgroups** (record words 2..7);
   - the **0x40 write-out**.
+
+### 17:30 14Ly on device: data-page loads work (same boot, 34.3 C, no hang, no errors)
+
+`powervr-14ly.ko` `aa1b8ee78ebce4b3` (DEBUG `043252c2c204`): the 14Lx kernel
+with in[] at data +0x3600 (`0x2000 + 0x11 i`), 32 threads. Three runs (two
+plain, one with preflush `0x27`): **copy[i] = in[i], out[i] = in[i] + 1** every
+time. Ordinary buffers in the data page are fine for loads too; the 14L4/14L6
+"junk" was most likely the old register model (address pair r1 vs r2:r3), not
+a cache problem. No pre-job invalidate needed for host-written input (the
+pages are write-combined and the host writes before the kick).

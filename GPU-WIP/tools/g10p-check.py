@@ -54,7 +54,8 @@ TESTS = {
     'Lu':  ('g10p_sr_dump(k)', 2, 'get_sr dump'),
     'Lv':  ('g10p_tid_store(k)', 2, 'per-thread store, register offset'),
     'Lw':  ('g10p_tg_store(k)', 2, 'threadgroup ids, two register-offset stores'),
-    'Lx':  ('g10p_add_kernel(k)', 2, 'load + iadd + store'),
+    'Lx':  ('g10p_add_kernel(k, G10P_CODE_BASE + G10P_TARGET)', 2, 'load + iadd + store (known good 17:32)'),
+    'Ly':  ('g10p_add_kernel(k, PVR_APPLE_GPU_DATA + G10P_DUMP + 0x200)', 2, 'as Lx, in[] in the data page'),
     'La':  ('g10p_code_window(k, G10P_CW_STORE26_LOAD, G10P_CODE_BASE + G10P_TARGET)', 1, ''),
 }
 
