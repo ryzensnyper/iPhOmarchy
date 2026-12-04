@@ -119,6 +119,10 @@ def main():
     ap.add_argument('--vs0', type=int, default=0, help='ESL at code+0 (after the control job): 1 = stop, 2 = LoadShader of an sr-probe store kernel (buf+0xd8000/0xdc000)')
     ap.add_argument('--vs-pos', default='', help='with --vs0 3: vertex x,y per vertex as floats, e.g. "0,0;60,0;0,60" (z 0, w 1)')
     ap.add_argument('--ppp', default='', help='full Rogue-order PPP block: key=val overrides of ispctl,ispa,ispb,outsel,pppctrl,vp (e.g. ispa=0xee0000)')
+    ap.add_argument('--vdm-state', default='', help='VDM_STATE before the draw: hdr,word1,outs (e.g. 0x4800c040,2,4); VS ESL moved to code+0x800, code+0 = stop')
+    ap.add_argument('--vs-sr80', action='store_true', help='vertex index from sr80 instead of r5')
+    ap.add_argument('--vs-z', type=float, default=0.0, help='vertex z')
+    ap.add_argument('--ppp-bad', action='store_true', help='PPP state address = unmapped (base + 0x7f00000) to see whether it is fetched')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -152,20 +156,34 @@ def main():
     else:
         st = base + STREAM + 0x100
         if a.draw and a.ppp:
-            o = dict(ispctl=0, ispa=0x00ee0000, ispb=0, outsel=0x04000000, pppctrl=0x4a0, vp=1, wclamp=0x1e3ce508)
+            # defaults = AGXMetalA11 render-context init (0x209d4ebd0..): ISPCTL bpres, ISPA/B front = back
+            o = dict(ispctl=0x40000, ispa=0x002e0f00, ispb=0x0e000000, outsel=0x04000000, pppctrl=0x4a0, vp=1,
+                     wclamp=0x1e3ce508, back=1, clip=1)
             for kv in (x for x in a.ppp.strip("'\"").split(',') if '=' in x):
                 k_, v_ = kv.split('=')
                 o[k_] = int(v_, 0)
             hdr = 1 | 2 | 4 | 1 << 16 | 1 << 17 | 7 << 18 | 1 << 21 | 1 << 25
             words = [o['ispctl'], o['ispa'], o['ispb']]
+            if o['back']:
+                hdr |= 8 | 16 | 32
+                words += [o['ispa'], o['ispb'], 0]          # back ISPA/ISPB, DBSC
+            if o['clip']:
+                hdr |= 1 << 10
+                words += [1, 1]                              # region clip: right 1, bottom 1 (tiles)
             if o['vp']:
                 hdr |= 1 << 11
-                words += list(struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, 32.0, 0.0, 1.0)))
+                words += list(struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, -32.0, 0.0, 1.0)))
             words += [o['wclamp'], o['outsel'], 0, 0, 0, o['pppctrl'], 0x00040001, 0]
             blk = [hdr] + words
             struct.pack_into('<%dI' % len(blk), buf.map, STREAM + 0x100, *blk)
-            struct.pack_into('<8I', buf.map, STREAM, len(blk) << 8 | (st >> 32), st & 0xffffffff,
-                             0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE)
+            vs = []
+            if a.vdm_state:
+                h_, w1_, n_ = (int(x, 0) for x in a.vdm_state.split(','))
+                vs = [h_, w1_, ((usc + 0x800) & 0xffffffc0), n_]
+                print('VDM state: %s' % ' '.join('%08x' % w for w in vs), flush=True)
+            pst = base + 0x7f00000 if a.ppp_bad else st
+            sw = [len(blk) << 8 | (pst >> 32), pst & 0xffffffff] + vs + [0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE]
+            struct.pack_into('<%dI' % len(sw), buf.map, STREAM, *sw)
             print('PPP block (%d words): %s' % (len(blk), ' '.join('%08x' % w for w in blk)), flush=True)
         elif a.draw:
             struct.pack_into('<8I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff,
@@ -324,18 +342,24 @@ def main():
         for i, (x, y) in enumerate(pos):
             struct.pack_into('<f', buf.map, T + 4 * i, x)
             struct.pack_into('<f', buf.map, T + 0x1000 + 4 * i, y)
+            struct.pack_into('<f', buf.map, T + 0x2000 + 4 * i, a.vs_z)
         buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
-        k = A.get_sr(6, 80) + A.wait(4)
-        k += A.addr(4, base + 0xd8000) + A.wait(2) + A.store32(6, 4, 6) + A.wait(2)
-        k += A.addr(4, base + T) + A.wait(2) + A.load32(2, 4, 6) + A.wait(8)
-        k += A.addr(4, base + T + 0x1000) + A.wait(2) + A.load32(1, 4, 6) + A.wait(8)
-        k += A.addr(4, base + T + 0x2000) + A.wait(2) + A.load32(0, 4, 6) + A.wait(8)
+        # vertex id: r5 preloaded (as G13; Apple's clearvertex reads r5), sr80 with --vs-sr80
+        k = (A.get_sr(6, 80) if a.vs_sr80 else A.iadd_imm(6, 5, 0)) + A.wait(4)
+        k += A.addr(8, base + 0xd8000) + A.wait(2) + A.store32(6, 8, 6) + A.wait(2)
+        k += A.addr(8, base + T) + A.wait(2) + A.load32(2, 8, 6) + A.wait(8)
+        k += A.addr(8, base + T + 0x1000) + A.wait(2) + A.load32(1, 8, 6) + A.wait(8)
+        k += A.addr(8, base + T + 0x2000) + A.wait(2) + A.load32(0, 8, 6) + A.wait(8)
         k += A.mov(3, 0x3f800000) + A.wait(4)
         k += struct.pack('<9H', 0x1901, 0x8043, 0x1101, 0x8040, 0x0901, 0x8041, 0x0181, 0x8042, 0x0108)
         code.map[0x1000:0x1000 + len(k)] = k
         ls = 0x1001f | (((usc + 0x1000) & 0xffffffff) >> 6) << 38
         ls = (ls & ~0xf0) | 2 << 4
-        code.map[0:10] = struct.pack('<QH', ls, 0x0108)
+        if a.vdm_state:
+            code.map[0x800:0x80a] = struct.pack('<QH', ls, 0x0108)
+            code.map[0:2] = struct.pack('<H', 0x0108)
+        else:
+            code.map[0:10] = struct.pack('<QH', ls, 0x0108)
         print('vertex shader: %d B, positions %s' % (len(k), pos), flush=True)
     elif a.vs0 == 2:
         E, chunks = 0x0, 2
