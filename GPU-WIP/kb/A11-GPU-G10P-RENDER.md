@@ -653,3 +653,320 @@ AGXMetalA11's VDMEncoderGen2 exactly in the block layout:
 - Open: vertex output op semantics / position slot layout, VsStateToken
   word1/word2 fields, OUTSEL vtxsize units, whether G10 PPP words after the
   ISP block still follow Rogue's order.
+
+## Vertex output and binning (offline RE, 2026-12-05)
+
+Offline analysis of AGXMetalA11 (`~/a11-fw/dsc/agx/all.dis`; VA→file
+`va - 0x209d3e000` for `__TEXT`) plus Apple's precompiled driver shaders
+(`ds-g10p/*.g10p-o`, corpus, not redistributable). No Apple bytes were
+executed or committed. Evidence tags:
+
+- **[device]** ran on the A11 (this tree's logs under `gpu-probes/`);
+- **[static]** read out of the disassembly (addresses cited);
+- **[corpus]** read from Apple's shader objects, never executed;
+- **[hypothesis]** inference, unverified.
+
+Rogue field names refer to `rogue_vdm.xml` / `rogue_ppp.xml` (MIT,
+Imagination; fetched, not committed; same format as Mesa's).
+
+### 1a. The vertex output instruction (`st_var`)
+
+One 4-byte instruction per output slot; there is no "position" opcode.
+Apple's shaders (A11 USC):
+
+```
+2: 0119 4380   st_var r3, slot 3      ; passthrough_vertex
+6: 0111 4080   st_var r2, slot 0
+a: 0109 4180   st_var r1, slot 1
+e: 0181 8042   st_var r0, slot 2, last-output flag
+```
+
+Byte layout (little-endian halfwords), and the 4-byte op the USC decodes:
+
+| bits | meaning |
+|---|---|
+| 0 | 1 (all output ops) |
+| 1–4 | 0 |
+| 5 | 0 (all corpus samples) |
+| 6 | 0x40 — set only on `clearvertex`'s single output op (0x0141) |
+| 7 | 0x80 — set on the shader's last output op (0x0181): passthrough's 4th, tile_dispatch's 5th |
+| 8 | 1 (opcode bit) |
+| 9 | 0 |
+| 10–15 | 2×reg (dreg16 dest, same as `iadd`) |
+| 16–20 | slot (0–4 observed; slot index, not mask) |
+| 21 | 0 |
+| 22 | 0x40 — set on every passthrough/tile_dispatch output, **clear** on clearvertex's |
+| 23–30 | 0 |
+| 31 | 1 |
+
+[corpus] Layout; the flag meanings are **[hypothesis]**: bit 7 = "last
+output in program", bit 6 = "only/last output of a single-output shader",
+bit 22 (second halfword) = "position-bearing output". AGX2 opcode ids in
+the local encoding table are 8172 (plain), 8168 (bit 7), 8166 (bit 6);
+no libLLVM names exist, so the instruction was named `st_var` locally.
+Added to `tools/g10p_isa/G10P.xml` 2026-12-05 with these tags.
+
+Apple's position convention [corpus + device]: position = slots 0–3 =
+x, y, z, w, emitted from `r0..r3` with **w = 1.0f** moved in via the
+`mov32` (`52 … 80 3f` = 1.0f). `passthrough_vertex` emits slot 3 = w
+first, then slots 0,1,2; `tile_dispatch_vertex_point` emits 4,2,3,0,1.
+Slot index — not emission order — selects the output slot (passthrough emits
+3,0,1,2; tile_dispatch emits 4,2,3,0,1; both run). That the hardware does not
+care about order is [hypothesis] from the two orders coexisting in the corpus.
+Our `--vs0 3` test shader does the same and the vertex stage runs
+[device] (draw05/06: VS executes, vertex id preloaded in r5).
+
+Relation to the compute terminator: our compute kernels end with
+`{0x0141, 0x8000}` + `stop`. That is exactly `st_var` with the bit-6 flag
+(single output), slot 0, source r0 — i.e. the same instruction, not a
+special "shader end" encoding. For a real vertex shader that wants its
+outputs consumed by the TA, each output must be an `st_var`; a lone
+`0141 8000` writes slot 0 only.
+
+### 1b. VsStateToken, fully decoded
+
+Ctor `VDMEncoderGen2<ESLEncoder, VsStateConfig>::VsStateToken::VsStateToken`
+`0x209d616f8` (args: `ESLEncoder* x1, const VsStateConfig* x2`, then
+`w3` = arg_a (bool), `w4` = arg_b (2 bits used); the trailing `bool` in
+the mangled name is unused by the body).
+
+Output token = 4 × u32 (16 bytes):
+
+**word0** `0x48000000 | cam_size | (arg_a ? 0 : 0x8040) | (arg_b & 3) << 1`
+
+- `cam_size` = f(cfg+0xc = VS output count, a byte), in the Rogue
+  `VDM_STATE0.cam_size` field (bits 7:14): `<9 → 0x80`, `<0x19 → 0x40`,
+  `<0x21 → 0x30`, `<0x41 → 0x20`, `<0x81 → 0x10`, else `0x08`.
+  [static] (0x209d616f8..0x209d61768)
+- `0x8040` = bit 15 (0x8000, G10-specific, meaning unknown) + bit 6
+  (0x40 = Rogue `uvs_scratch_size_select = ONE`). Emitted unless `arg_a`.
+- `(arg_b & 3) << 1` = Rogue `flatshade_control` (bits 1:2): 0 =
+  VERTEX_0 [Rogue `FLATSHADE` enum].
+- bits 29:31 = 010 → VDM_STATE_UPDATE block type. `vs_data_addr_present`
+  (bit 27) is set.
+
+**word1** `t = max(cfg+0x0, enc+0x54) + 0x1f`:
+
+```
+v  = (t >> 5) == 8 ? 0 : (t >> 4) & 0xe
+w  = (t < 0x20) ? 2 : v
+w |= ((enc+0x58 as byte << 1) + 0xe) & 0x1f0   // == ((b+7) << 4) & 0x1f0
+w |= ((enc+0x00 as byte << 7) + 0x180) & 0xe00 // == ((b+3) << 9) & 0xe00
+```
+
+No Rogue equivalent; a size/count word for the USC vertex data
+([hypothesis]: bytes of varying/register state). For the corpus shaders
+(t < 0x20, zeroed encoder bytes) word1 = **2** — this matches what the
+device accepted [device, draw05+].
+[static: ctor 0x209d6176c..0x209d617d0]
+
+**word2** upper 26 bits = `ESL VA >> 6` (patched at emit time, see below);
+low 6 bits = varying/config bits computed here:
+
+```
+diff = (enc+0x10) - (enc+0x08)                  (u32)
+v = (diff & 0x1fffff00) == 0 ? (diff >> 6) & 3 : 0   // bits 0:1
+n = max(byte enc+0x50, byte enc+0x24); n = n ? 2*n - 1 : 0
+q = (n + const1) / const1                        // const1 = [0x2138ba1c8] = 0x10
+w2 |= (q == const2) ? 0 : (q << 2) & 0xf         // const2 = [0x2138ba1cc] = 0x10
+```
+
+[static: 0x209d617d4..0x209d6183c; constant loads at 0x209d61804/0x209d61820]
+
+**word3** = `byte(cfg+0xc)` — the VS output count (Rogue `VDM_STATE4`-ish).
+[static: 0x209d6183c]
+
+**arg_a** (w3): if non-zero, 0x8040 is cleared. Meaning unknown; the
+4 precomputed variants in the ESL state enumerate (0,0), (1,0), (0,1), (1,1).
+**arg_b** (w4): 2-bit `flatshade_control`.
+
+**Where each input comes from.** `cfg` = `VsStateConfig` built by
+`VsStateConfigGen1` (`0x209d61410`) from the two flatbuffers in the
+compiled shader object's `__GPU_METADATA,__vertex` /
+`__GPU_LD_MD,__vertex` sections:
+
+- cfg+0x0  = root field 1 (`vtable +0x06`) — a register/count field used
+  for word1's `t`;
+- cfg+0x4  = root field 14 (`+0x20`) — unused by the token;
+- cfg+0x8  = root field 16 (`+0x24`, bool; else field 17 `+0x26`) — byte;
+- cfg+0xc  = second-root field 1 → field 3 (`+0x0a`) — **output count**;
+- cfg+0x10 = second-root field 1 → field 5 (`+0x0e`) — upper varying bound
+  (byte offset); cfg+0x8 = lower bound
+- cfg+0x14 = second-root field 1 → field 2 (`+0x08`, bool), ORed into bit 0;
+  unused by the token.
+
+`enc` = `G1010::ESLEncoder` fields (enc+0x00/0x08/0x10/0x24/0x50/0x54/
+0x58): per-vertex-program encoder counters; the individual field meanings
+are not recoverable from the binary alone [static, semantics = hypothesis].
+
+**Emit path** (`emitVertexProgramVariantAndArguments`, `0x209d51dec`):
+the ESL state precomputes **4 tokens** (arg_a × arg_b) into
+`VertexProgramVariantESLState+0x56c..0x5fc` (ctor `0x209e3ed98`, four
+calls with (0,0),(1,0),(0,1),(1,1)). At draw time the tokens are copied
+into the per-draw argument table; the emitter copies token
+`idx = (w6 & 1) | ((w7 & 1) << 1)` (w6/w7 = the `j`/`h` args) to the
+command buffer and rewrites **word2's upper 26 bits** with
+`ESL_va & ~0x3f`, keeping word2's low 6 bits:
+
+```
+x10 = ESL_va & ~0x3f ; bfxil x10, token_word2, #0, #6 ; word2' = x10
+```
+
+(`0x209d51e24`–`0x209d51e30`). The source address is read from the
+variant (`[variant + 0x28]`, or `[variant + 0x68]` when arg-bit 1 is set)
+and bumped by 16 afterwards. If the 5th arg (w5) is set, one extra word —
+`[variant+0x888]` — is appended after the 4 token words (`0x209d51e38`).
+[static]
+
+**Position-only VS (4 outputs), the case we care about**
+[static formulas; values device-consistent]:
+
+| shader | w0 | w1 | w3 |
+|---|---|---|---|
+| passthrough_vertex (4 outputs) | `0x4800c040` | 2 | 4 |
+| clearvertex (1 output) | `0x4800c040` | 2 | 1 |
+| tile_dispatch (5 outputs) | `0x4800c040` | 2 | 5 |
+
+All three corpus shaders have cam_size field 0x80 (outputs < 9) and, if
+the encoder bytes are zero (typical for these tiny shaders), word1 = 2.
+word2 = `(ESL & ~0x3f) | low6` where `low6` is Apple's varying/count
+packing — on device, `low6 = 0` works (VS runs, draw completes)
+[device, draws 05–07]; the exact meaning of low6 is unverified. The
+4 token words for the device stream are emitted with words
+`{w0, w1, (ESL & ~0x3f) | low6, out_count}`.
+
+### 1c. The OUTSEL / varying PPP words Apple emits
+
+`encodeAndEmitRenderState` (`0x209d453fc`) fills a staging struct at
+`ctx+0x50d8`; each staging group maps to one emitted block. Relevant
+fields and their origins:
+
+| staging | bytes | init value (initWithCommandBuffer `0x209d4ec30`‑`0x209d4eca8`) | emitted by |
+|---|---|---|---|
+| ctx+0x50ec | 36 | `{0xc00, clip, clip, a0, m0, a1, m1, a2, m2}` (9 words) | dirty bit 0x2f |
+| ctx+0x5110 | 8 | `{0x20, 0}` | dirty bit 0x31 |
+| ctx+0x5118 | 4 | `0x210000` (presence bitmap) | dirty bit 0x30, word0 |
+| ctx+0x511c | 4 | `0x1e3ce508` (WCLAMP) | read from pipeline (+0x1cc) at emit |
+| ctx+0x5120 | 4 | `0x4a0` (PPP_CTRL) | dirty bit 0x30, word2 |
+| ctx+0x5154 | 8 | `{0x20000, 0x0}` | dirty bit 0x2 |
+
+Findings:
+
+- **OUTSEL is always 0.** The staging pair at `ctx+0x5154` holds
+  `{presence 0x20000, OUTSEL=0x00000000}`; nothing ever writes it after
+  context init (grep over the whole binary for `#0x5154]` / `#0x5158]`
+  shows only the init and the block copy). The 2-word block
+  `{0x20000, 0}` is emitted under dirty bit 0x2 (`0x209d46aa4`). The
+  `pipeline+0x1c8 = 0x210000` constant (written by
+  `[AGXA11FamilyRenderPipeline .cxx_construct]` at `0x209d5380c`) is
+  **not** OUTSEL: only its bit 16 is read, to set/clear bit 16 of the
+  bitmap staged at `ctx+0x5118` (see below). No code anywhere computes a
+  `vtxsize` from the vertex variant, so **the TA cannot be getting the
+  vertex size from OUTSEL** — it must come from the VDM token (word3,
+  output count) or not at all. [static]
+- **WCLAMP + PPP_CTRL block** (dirty bit 0x30, `0x209d46c88`): emits
+  `{presence = ctx+0x5118 patched by pipeline+0x1c8 bit 16, WCLAMP =
+  pipeline+0x1cc, PPP_CTRL = staging ctx+0x5120 patched by pipeline+0x1d0
+  bits 5 and 17}`. Staging default `0x210000` = `wclamp | ppp_ctrl`
+  presence; the pipeline bit only toggles `pres_wclamp`. WCLAMP default
+  `0x1e3ce508`, PPP_CTRL default `0x4a0` (wclampen + flatshade_vtx
+  bits 7:8 = 01b + clip_mode bit10) are both from `.cxx_construct`
+  (`0x209d537f4`..`0x209d5380c`). [static]
+- **No varying words are emitted.** Nowhere is a block emitted with
+  presence bits 18/19/20 (`0x40000`/`0x80000`/`0x100000`); the only
+  2-word blocks are `{0x20000, 0}` (OUTSEL) and `{0x20, 0}` (DBSC).
+  For a position-only pipeline that is presumably intentional; where the
+  varying table enters for pipelines *with* varyings is a separate path
+  (`ProgramVaryingTable::updateVaryingTable`, `0x209e43e3c`) that we did
+  not trace. [static; the "no varying words today" part is device-consistent]
+- Our test stream instead sends
+  `outsel=0x04000000` (vtxsize=4) plus varying presence bits 18–20 with
+  zero words — i.e. it declares 32 bytes of varyings that don't exist and
+  sets a nonzero vtxsize the TA never sees from Apple. Both are candidate
+  causes of "runs but never bins" (see NEXT-TESTS.md).
+- The block our test sends is a **single combined** Rogue-order block;
+  Apple never combines presence groups — it emits one block per group
+  (see 1d). Whether G10's parser accepts combined presence is untested.
+
+Render-state +0x80 (i.e. staging word staging+0x80 = ctx+0x5158, the
+OUTSEL word itself): always 0. If the question meant render-state struct
+offset 0x80 from its base — there is no such field; the staging base is
+`ctx+0x50d8` and the OUTSEL staging lives at +0x7c.
+
+### 1d. Every PPP_STATE_UPDATE the G10 emits (in emission order)
+
+All blocks are copied to the command buffer via the `ctx+0x28` cursor;
+framing = `{(count << 8) | (addr >> 32), addr & 0xffffffff}` (`ror` +
+`bfi #8, #26` at each site). The payload of every block **starts with a
+Rogue STATE_HEADER presence bitmap**; each presence bit selects the
+following state word(s), in Rogue order. Apple splits state into six
+blocks; `encodeAndEmitRenderState` emits them in this order:
+
+| # | dirty bit | site | words | payload |
+|---|-----------|------|-------|---------|
+| 1 | (uncond.) | `0x209d46984` | 5 | Fragment program block (1e) |
+| 2 | `0x2` | `0x209d46aa4` | 2 | `{0x20000, OUTSEL=0x0}` |
+| 3 | `0x2c` | `0x209d46ae0` | 6 | `{0x1f, ISPCTL, ISPA_f, ISPB_f, ISPA_b, ISPB_b}` — staged at ctx+0x5124; ISPCTL=0x40000 (`bpres`), ISPA=0x2e0f00, ISPB=0x0e000000 (`ISPA 0x209ebd7c8/d70`), back face = front face; ISPA/ISPB get `w9 = (w10|w15)&…` field merges from pipeline bytes [ctx+0x5188+0x1c8..] — see note |
+| 4 | `0x2f` | `0x209d46c3c` | 9 | `{0xc00, clip0, clip1, a0, m0, a1, m1, a2, m2}` (region clip + viewport; floats) |
+| 5 | `0x30` | `0x209d46c88` | 3 | `{presence=0x210000*, WCLAMP, PPP_CTRL}` |
+| 6 | `0x31` | `0x209d46d1c` | 2 | `{0x20, 0}` (DBSC) |
+
+\* presence bit 16 (`pres_wclamp`) is OR'd/cleared from `pipeline+0x1c8`.
+
+The same 5-word fragment block (0x209d9be04 in `BlitDispatchContext::
+encodeTACommonDrawState`; 0x209e6b7c0 in `RenderTileDispatchContext::
+dispatchThreads`) and the same 9-word clip+viewport block
+(`0x209e6b914`) appear in the blit and tile-dispatch paths — this is the
+common G10 PPP block format, not render-specific.
+
+Framing proof points: block header values `0x200` (2w), `0x300` (3w),
+`0x500` (5w), `0x600` (6w), `0x900` (9w) — all `count << 8`; address
+upper bits OR'd in at bits 0:7. [static: each `ror x8, xN, #0x20` /
+`bfi x8, xN, #8, #26` pair at the sites above]
+
+**Framing block format vs. our test.** Our test stream instead sends ONE
+Rogue-order block with a merged presence bitmap (`0x023f0c3f`: ispctl|fa|
+fb|ba|bb|fclip|fvp|wclamp|outsel|varying0-2|ppp_ctrl|terminate) and all
+state words inline, plus OUTSEL = `0x04000000`. Apple's format would send:
+block 2 `{0x20000, 0}`, block 3 `{0x1f, 0x40000, 0x2e0f00, 0x0e000000,
+0x2e0f00, 0x0e000000}`, block 4 `{0xc00, 1, 1, 32.0, 32.0, 32.0, -32.0,
+0.0, 1.0}`, block 5 `{0x210000, 0x1e3ce508, 0x4a0}`, block 6 `{0x20, 0}`,
+plus the fragment block. `tools/g10p_vdm.py apple` prints exactly this.
+
+**The `terminate` block** is emitted separately (not part of the above):
+`{0x02000000, 0x00040001, 0}` — presence bit 25 (`pres_terminate`) +
+`STATE_TERMINATE0` (0x00040001) + `STATE_TERMINATE1` (0) — followed by
+STREAM_TERMINATE (`0xc0000000`). Our test stream already does this
+correctly (as does the A10 bring-up).
+
+### 1e. The fragment program block (5 words)
+
+Built at `0x209d46984` (and the two sibling sites). Payload from
+`FragmentProgramVariant`:
+
+- word0 = `[variant+0x79c]` — a **presence bitmap** (unknown value; lives
+  in the variant, set from the compiled fragment program) [static]
+- words1–2 = `[variant+0x7a0]` (64-bit) — d0; the **second** 64-bit half
+  (words 2,3) is patched at emit time: a 64-bit little-endian VA whose
+  bits 0–5 and 32–33 come from the template and whose remaining 56 bits
+  are spliced from a runtime pointer:
+  `va = (argtbl[0] & 2) ? [variant+0x68] : [variant+0x28]` advanced by 16;
+  mask `0x000000030000003f` (`0x209ebd990`) [static: 0x209d469e4-0x209d469fc]
+- word4 = `[variant+0x7ac]` — unpatched template word.
+
+The mask (`0x000000030000003f`) and the 16-byte bump both match the VDM
+token's ESL-VA patch exactly, so this is a code/state pointer — almost
+certainly the G10 replacement for Rogue's `pres_pds_state_ptr0..3`
+(presence bits 6–9; i.e. 0x3c0) or, given the mask, a single 56-bit
+USC/PDS code address plus context. **Hypothesis:** presence = 0x3c0 and
+words1/2/4 are {pds_code_va_lo?, va_hi?, ...} — but the value of word0 is
+not recoverable without the fragment variant object, and inventing it
+would be fabrication. Treat the fragment block as:
+`{presence?, w1, addr_lo, addr_hi, w4}` with `addr = mask(template)`.
+[static; semantic interpretation hypothesis]
+
+What matters for the VS/binning question: the fragment block's presence
+word cannot be bypassed by omitting it — Apple emits it unconditionally.
+If our test stream lacks it, the fragment side of the draw is unconfigured;
+that may be why binning (which feeds the fragment stage) produces nothing.
+Adding a plausible fragment block is test G in NEXT-TESTS.md.
