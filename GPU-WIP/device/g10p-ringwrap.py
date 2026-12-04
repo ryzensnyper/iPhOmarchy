@@ -2,7 +2,10 @@
 """DEBUG (phone side): run many small compute jobs one after another on one
 context, so the A11 driver's work and command rings (256 entries) wrap.
 
-    g10p-ringwrap.py [-j JOBS] [-n THREADS]
+    g10p-ringwrap.py [-j JOBS] [-n THREADS] [--wait FILE]
+
+With --wait, it runs half the jobs, then waits (VM and context kept open)
+until FILE exists, then runs the rest: e.g. across a system suspend.
 
 Job i stores 0x5a000000 | i to output slot i % 1024 and the host checks that
 word after the fence. Stops at the first fence that does not signal, the first
@@ -27,6 +30,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('-j', type=int, default=600)
     ap.add_argument('-n', type=int, default=32)
+    ap.add_argument('--wait')
     a = ap.parse_args()
 
     dev = U.Dev(U.render_node())
@@ -42,6 +46,11 @@ def main():
 
     t0, worst = time.monotonic(), 0.0
     for i in range(a.j):
+        if a.wait and i == a.j // 2:
+            print('waiting for %s after %d jobs' % (a.wait, i), flush=True)
+            while not os.path.exists(a.wait):
+                time.sleep(0.5)
+            print('resumed', flush=True)
         val, slot = 0x5a000000 | i, i % 1024
         body = (A.mov(4, val) + A.mov(8, slot) + A.store32(4, 2, 8) + A.wait(2)).hex()
         ms, err = P.run_kernel(dev, ctx, usc, code, stream, state, out, body, a.n, a.n)
