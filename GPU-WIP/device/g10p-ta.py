@@ -86,6 +86,13 @@ def main():
     ap.add_argument('--frag-bufs', default='', help='comma list of regs64 slots given zeroed 16 KiB buffers at +0xc0000')
     ap.add_argument('--tag-rgn', action='store_true', help='with --frag-tags: tag r64[10] too')
     ap.add_argument('--fbuf-pattern', action='store_true', help='fill the first --frag-bufs buffer with u64 tags 0x60000000+offset')
+    ap.add_argument('--progs', action='store_true', help='bg program -> r64[1]/[2] (0x15368/70), EOT -> r32[0]/[1] (0x15378/80)')
+    ap.add_argument('--prog-tags', action='store_true', help='with --progs: data words -> unmapped 0x70000004 (bg) / 0x71000004 (eot)')
+    ap.add_argument('--geom', action='store_true', help='kext geometry (0x43f60/0x43c88): TA r64[4]=0xa000 r64[5]=0x88, 3D r32[2..8], r64[3]=0x88')
+    ap.add_argument('--vheap-tags', action='store_true', help='fill the PM VHEAP table and region headers/tails with tags')
+    ap.add_argument('--r17', type=lambda x: int(x, 0), help='0x16048 value ("buf" offsets: >=0x1000 means base+off>>2)')
+    ap.add_argument('--f32-tags', action='store_true', help='tag zero 32-bit fragment registers 9,10,11,14')
+    ap.add_argument('--pm-tags', action='store_true', help='kernel tags zero PM slot state words before the fragment job (flags|8)')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -131,14 +138,25 @@ def main():
     ctx = [base + CTX0, base + CTX1] if a.ctx_bufs else [0, 0]
     regs64 = [0, 0x1e3ce5081e3ce508, base + RGN, base + TAIL, 0x88, 0, ctx[0], ctx[1], 1,
               base + CSTACK, base + STREAM]
+    if a.geom:
+        # kext 0x43f60: RT+0xf0 = tile mode 0x2000|0x8000 (32x32) | log2(samples),
+        # RT+0xf8 = sample positions (8,8) -> 0x88
+        regs64[4], regs64[5] = 0xa000, 0x88
     units = [0, 0, 0] if a.zero_units else \
         [(base + UNITS + i * UNIT_STRIDE) | UNIT_SIZE << 1 | 1 for i in range(3)]
     f32, f64 = [0] * 15, [0] * 19
     if a.frag_regs:
-        f32[0] = 0x00040004          # 0x15378 ISP_MTILE_SIZE (A10 value)
+        f32[0] = 0 if a.progs else 0x00040004   # 0x15378: end-of-tile header (not ISP_MTILE_SIZE)
         f32[12] = 0x1f               # 0x15358: kext constant (__TEXT+0x878), reset value, A10 0x6d0
         f64[0] = 0x2000 | 0x8000     # 0x10008: 32x32 tiles, one sample
         f64[10] = base + RGN         # 0x15310: region headers
+        if a.geom:
+            # kext 0x43c88 (out = RT+0xb0): sample positions, macrotiles,
+            # line-rasterisation constants tan15/W, tan15/H, tan60/W, tan60/H, 16W, 16H
+            f64[3] = 0x88                                    # 0x10018
+            f32[2:8] = [0x3b89309c, 0x3b89309c, 0x3cddb3d9, 0x3cddb3d9, 0x44800000, 0x44800000]
+            f32[8] = 0x00040004                              # 0x16038: 4x4 macrotiles
+            f64[17] = (4 * 4 * 5) >> 2                       # 0x16048: RT+0x20 >> 2 (A10 ISP_RGN 0x14)
         if a.bg_eot:
             ESL = 0x2000
             if a.bg_eot_ls:
@@ -152,23 +170,46 @@ def main():
             else:
                 code.map[ESL:ESL + 2] = struct.pack('<H', 0x0108)   # stop
             prog = [2, ((usc + ESL) & 0xffffffff) | 4]
-            f64[12:14] = prog            # background: 0x15328 header, 0x15330 data
-            if not a.bg_only:
-                f64[14:16] = prog        # end of tile: 0x15338, 0x15340
-            print('bg/eot programs: %s' % ' '.join('%#x' % x for x in f64[12:16]), flush=True)
+            if a.progs:
+                # render command +0x4e8/+0x508 = kext U +0xa0/+0xc0 (kext 0x1300):
+                # background -> desc +0x580 (r64[1..2]), end of tile -> desc
+                # +0x6d8/+0x6e0 (r32[0..1], low words)
+                f64[1:3] = prog
+                if not a.bg_only:
+                    f32[0:2] = prog
+                if a.prog_tags:
+                    f64[2], f32[1] = 0x70000004, 0x71000004
+            else:
+                f64[12:14] = prog            # (wrong guess) 0x15328 header, 0x15330 data
+                if not a.bg_only:
+                    f64[14:16] = prog        # (wrong guess) 0x15338, 0x15340
+            print('bg/eot programs: r64 %s r32 %s' % (' '.join('%#x' % x for x in f64[0:3] + f64[12:16]), ' '.join('%#x' % x for x in f32[0:2])), flush=True)
     if a.frag_tags:
         for i in range(19):
-            if i not in ((0,) if a.tag_rgn else (0, 10)) and not (a.bg_eot and 12 <= i < 16):
+            if f64[i] == 0 and i != 18:
                 f64[i] = 0x70000000 + i * 0x1000000
     for k, i in enumerate(int(x) for x in a.frag_bufs.split(',') if x):
         f64[i] = base + 0xc0000 + k * 0x4000
         print('fragment r64[%d] -> buffer %#x' % (i, f64[i]), flush=True)
         if k == 0 and a.fbuf_pattern:
             struct.pack_into('<2048Q', buf.map, 0xc0000, *[0x60000000 + 8 * j for j in range(2048)])
+    if a.r17 is not None:
+        f64[17] = (base + a.r17) >> 2 if a.r17 >= 0x1000 else a.r17
+        print('0x16048 = %#x' % f64[17], flush=True)
+    if a.f32_tags:
+        for i in (9, 10, 11, 14):
+            if f32[i] == 0:
+                f32[i] = 0x01000000 * (i - 6) | 0x40
+        print('f32 %s' % ' '.join('%#x' % x for x in f32), flush=True)
+    if a.vheap_tags:
+        # tag = 0x5_0000_0000 | buffer id << 24 | word offset: a fault VA names its source word
+        for bid, off in ((0x31, VHEAP), (0x32, MTILE + 0x800)):
+            struct.pack_into('<256Q', buf.map, off, *[0x500000000 | bid << 24 | 8 * j for j in range(256)])
     flags = 1 if (a.frag or a.frag_regs) else 0
     funits = [(base + 0xa0000 + i * UNIT_STRIDE) | UNIT_SIZE << 1 | 1 for i in range(3)] \
         if a.frag_units else [0, 0, 0]
     flags |= (2 if a.own_slot else 0) | (4 if a.own_fl else 0)
+    flags |= 8 if a.pm_tags else 0
     rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154, flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,
                       base + STACK if pages else 0, pages, 0, base + FL38, base + FL58,
@@ -192,6 +233,12 @@ def main():
                           ('fbuf0', 0xc0000), ('fbuf1', 0xc4000), ('fbuf2', 0xc8000)):
             w = struct.unpack_from('<8I', buf.map, off)
             print('  %-8s %s' % (name, ' '.join('%08x' % x for x in w)))
+        for name, off, size in (('mlist', MLIST, 0x10000), ('mtile', MTILE, 0x10000), ('vheap', VHEAP, 0x10000),
+                                ('regions', RGN, 0x8000), ('tails', TAIL, 0x8000)):
+            for o in range(0, size, 32):
+                w = struct.unpack_from('<8I', buf.map, off + o)
+                if any(w):
+                    print('  %s+%04x %s' % (name, o, ' '.join('%08x' % x for x in w)))
         nz = [i for i in range(0, BO_SIZE, 0x1000) if any(buf.map[i:i + 0x1000])]
         print('  non-zero 4 KiB pages: %s' % ' '.join('%#x' % i for i in nz[:40]))
     # an after-job compute check runs from the shell script

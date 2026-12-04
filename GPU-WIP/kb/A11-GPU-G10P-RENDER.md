@@ -400,3 +400,43 @@ and a minimal G10P end-of-tile program.
   words, the A10's six line-rasterisation floats' spot), geometry side
   +0xd80..+0xda0 = RT+0xf0..+0x110 (TE values). The 3D block +0x428..+0x778
   (0x350 bytes, macrotile size at +0x6d8) is filled elsewhere: open.
+
+## Step 3, third session (2026-12-04): program registers, geometry values, the VA-0 read
+
+**Userspace render command = U + 0x448** (U = the struct the kext copies at
+0x1300): background header/data (us+0x4e8/+0x4f0 -> U+0xa0/0xa8) go to
+**r64[1]/[2] = 0x15368/0x15370**, end-of-tile header/data (us+0x508/+0x510 ->
+U+0xc0/0xc8) to **r32[0]/[1] = 0x15378/0x15380**. A second copy sits at
+us+0x270..0x298 (probably the partial-render programs). 0x15378 is therefore
+not ISP_MTILE_SIZE. A program pair is {variant+0x780 & 0x7fff | pass bits << 15,
+ESL & ~0x3f | variant+0x788 & 0x3f}; the trivial one is {2, ESL | 4}.
+
+**Kext geometry (0x43f60 TA side, 0x43c88 3D side, out = RT+0xb0):**
+
+- TA RT+0xf0 = tile mode (0x1000/0x2000 for width 16/32, 0x4000/0x8000 for
+  height) | log2(samples) -> TA r64[4]; RT+0xf8 = sample positions -> r64[5]
+  (0x88 for one sample).
+- 3D: RT+0xb0 = sample positions (r64[3] 0x10018), RT+0xb8 = samples,
+  RT+0xbc = macrotiles (w | h << 16, r32[8] 0x16038), RT+0xc0..0xd4 =
+  tan(15°)/W, tan(15°)/H, tan(60°)/W, tan(60°)/H, 16·W, 16·H as floats
+  (r32[2..7] 0x15120..0x15148; zero size gives 1.6e-5 / 1.06e-4 / 262144).
+  RT+0x20 = 0x50 per macrotile, i.e. region-header bytes (8 × 40-bit headers)
+  -> r64[17] 0x16048 as >> 2.
+
+**Results (frag14..26, no hangs):** with the geometry values the fragment job
+on the TA's PM slot still stalls until **0x16048 is non-zero**; then it faults
+reading **VA 0 (RGX 0x17040 = 0xc043a1d, requester 0x3a)**. The address does not
+move when every register is tagged (r64, r32, units), when the VHEAP table,
+the PM slot state words (+0, +0x30, +0x38, +0x70, +0x78, +0x90, +0x98) or the
+r64[16] table are tagged. The same registers on the fragment engine's own,
+empty PM slot complete. So the read comes from the geometry output.
+
+**Region headers are 40-bit entries** with flags only: 0x20 on tiles 0, 1, 16
+(non-empty), 0xb0 on tile 17, 0x60/0x70 elsewhere (empty; 0x10 marks
+macrotile ends). No pointer bits: control streams start at **PM-virtual
+offset 0** (mlist[0] = physical page 0xc3fb). The ISP therefore needs the
+PM's translation for 3D, and something about it is not set up. Tagging
+cannot find a page-table base (a bad table base still reports the
+translated VA 0). The mtile array is {i << 24 | region offset (0x28·k), 0x08001700 + k}.
+Type 6 objects only manage the free list after the 3D pass
+(fw 0xc622 -> 0x17890 / 0x17be0).
