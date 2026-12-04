@@ -920,6 +920,15 @@ blocks; `encodeAndEmitRenderState` emits them in this order:
 | 3 | `0x2c` | `0x209d46ae0` | 6 | `{0x1f, ISPCTL, ISPA_f, ISPB_f, ISPA_b, ISPB_b}` — staged at ctx+0x5124; ISPCTL=0x40000 (`bpres`), ISPA=0x2e0f00, ISPB=0x0e000000 (`ISPA 0x209ebd7c8/d70`), back face = front face; ISPA/ISPB get `w9 = (w10|w15)&…` field merges from pipeline bytes [ctx+0x5188+0x1c8..] — see note |
 | 4 | `0x2f` | `0x209d46c3c` | 9 | `{0xc00, clip0, clip1, a0, m0, a1, m1, a2, m2}` (region clip + viewport; floats) |
 | 5 | `0x30` | `0x209d46c88` | 3 | `{presence=0x210000*, WCLAMP, PPP_CTRL}` |
+
+*(\*) staging word `ctx+0x5120` is not constant after init:
+`-[AGXA11FamilyRenderContext setFrontFacingWinding:]` (`0x209e51880`)
+rewrites it (clears PPP_CTRL bits 0:1 and bit 17, sets bit 16 from the
+argument bit, keeps `ctx+0x51e0`'s low 2 bits as cullmode) and copies the
+`ctx+0x515c/0x5164` words (OR'd with `0x0e000000` at init) into
+`ctx+0x5130/0x5138` (the second ISP ISPA/ISPB slot). So the ISP state is
+two front/back variants and the winding setter picks which pair is
+active. This does not affect the presence bitmap, which stays 0x210000.*
 | 6 | `0x31` | `0x209d46d1c` | 2 | `{0x20, 0}` (DBSC) |
 
 \* presence bit 16 (`pres_wclamp`) is OR'd/cleared from `pipeline+0x1c8`.
