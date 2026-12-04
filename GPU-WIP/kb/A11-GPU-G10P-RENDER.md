@@ -525,3 +525,14 @@ streams), so the background/EOT words are still unverified.
   0x40 should follow it).
 - Next: background program effect, a real tile write-out (pixel back end
   emit from the EOT shader), geometry with real primitives.
+
+### The background program runs (frag46..48, 2026-12-05)
+
+- With only the EOT pair set, a background store shader (bg pair r64[1]/[2]
+  = {2, (usc + 0x3400) | 8}) does not run.
+- **r32[11] = 0x15308 bit 9 (0x200) enables it** (bit 8 alone does not) --
+  Rogue's ISP_BGOBJVALS.enablebgtag. r32[10]/[11] come from one u64 (desc
+  +0x710 = U+0x2c8), so 0x15300 is probably ISP_BGOBJDEPTH. 0x11f70,
+  0x15300, 0x15020, 0x15048 = 0x300 change nothing visible.
+- Both shaders run in one pass: background 0x44444444, end of tile
+  0x33333333, job completes, PM pages return, later jobs pass.

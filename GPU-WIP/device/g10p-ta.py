@@ -105,6 +105,8 @@ def main():
     ap.add_argument('--r16-mtile', action='store_true', help='0x16040 = the geometry mtile array (base+MTILE)')
     ap.add_argument('--post-compute', action='store_true', help='a checked compute job in this VM after the render (PM write-back lands)')
     ap.add_argument('--eot-store', action='store_true', help='EOT program launches a shader that stores 0x33333333 to out+0x100')
+    ap.add_argument('--bg-store', action='store_true', help='background program launches a shader that stores 0x44444444 to buf+0xf0010')
+    ap.add_argument('--set', default='', help='register overrides, e.g. f32:9=0x300,f64:7=0x300')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -244,6 +246,21 @@ def main():
         buf.map[0xf0000:0xf0010] = struct.pack('<4I', *[0xdeadbeef] * 4)
         f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
         print('EOT store program: %#x %#x, kernel %d B' % (f32[0], f32[1], len(k)), flush=True)
+    if a.bg_store:
+        E3, chunks = 0x3400, 2
+        k = A.addr(2, base + 0xf0010) + A.mov(4, 0x44444444) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
+        code.map[E3 + 0x40:E3 + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E3 + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4
+        code.map[E3:E3 + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xf0010:0xf0020] = struct.pack('<4I', *[0xdeadbeef] * 4)
+        f64[1:3] = [2, ((usc + E3) & 0xffffffff) | 4 * chunks]
+        print('background store program: %#x %#x' % (f64[1], f64[2]), flush=True)
+    for item in (x for x in a.set.split(',') if x):
+        kind, rest = item.split(':')
+        idx, val = rest.split('=')
+        (f32 if kind == 'f32' else f64)[int(idx)] = int(val, 0)
+        print('set %s[%s] = %s' % (kind, idx, val), flush=True)
     if a.vheap_tags:
         # tag = 0x5_0000_0000 | buffer id << 24 | word offset: a fault VA names its source word
         for bid, off in ((0x31, VHEAP), (0x32, MTILE + 0x800)):
@@ -310,6 +327,8 @@ def main():
             print('  stack+%03x %s' % (o, ' '.join('%08x' % x for x in struct.unpack_from('<8I', st1, o))))
         if v != 0x22222222:
             res = 1
+        if a.bg_store:
+            print('background store word after the post-render job: %#x' % struct.unpack_from('<I', buf.map, 0xf0010)[0], flush=True)
         if a.eot_store:
             print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     # an after-job compute check runs from the shell script
