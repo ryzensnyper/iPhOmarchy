@@ -160,3 +160,37 @@ above).
    queue objects), as compute's; the stamps the finalize ops write.
 4. Then Phase 2.2: a DEBUG clear-only fragment job, adapting the A10
    writers (pvr_apple_layout.c) to these layouts.
+
+## Phase 2.2 step 1: skip jobs on the device (2026-12-04)
+
+DEBUG branch `debug/t8015-render` (kernel worktree t8015-event-ack, local
+only): debugfs `apple_g10p_render` takes `3d`, `ta`, `ts` (StartTA + End),
+`tw` (StartTA + wait + End). Script `device/gpu-render-skip.sh`
+(`ORDER="3d ts tw ta"`). Logs: gpu-probes/render-skip{1..4}-2026-12-04.
+
+- **Fragment skip job works** (round 3): Start3D 0x24 / wait 0x201 /
+  Finalize3D 0x25 / End, PM slot +0xb8 = 1. Both stamps (STAMP0 at
+  HEAP_STAMP+0x24, STAMP1 at +0x20) become the seq, the ring consumer
+  advances, and 32 compute jobs pass after it.
+  Needed beyond the decoded command:
+  - PM slot +0xbc → a block; the retire path reads its +0x20 and clears it
+    (fw 0x3522; crash with it 0, round 1).
+  - Free list +0x60 → a word ≠ free list +0. The firmware keeps the last
+    fragment job's free list (state at fw 0x33e60 +0x30) and, at its next
+    event, compares `*(fl+0x60)` with `fl+0` (fw 0x3422; crash with it 0,
+    round 2). Not equal → plain clear-state path (0x342e).
+- **Geometry job faults the GPU even as StartTA + End** (`ts`): RGX 0x17040 =
+  0x6000231 → read, VA 0, level 1, requester 0x02, context 0, firmware
+  record class 0 (compute USC faults are requester 0x11, class 2). The
+  StartTA skip path is taken (fw 0xe15c → 0xfe6e → 0xe3e8 → 0xfea4, next
+  op), so the read comes from the geometry dispatch itself, most likely the
+  parameter manager loading our all-zero free list (stack base 0). The
+  firmware recovers (fault record → restart; compute passes after).
+  The G10P free list is 0x88 bytes (dispatch cleans 0x88 at fw 0xc252; A10
+  0x74); the dispatch writes cmd+0x18 into fl+8 (fw 0xc28a) and indexes a
+  free-list table at fw 0x8dd30 by cmd+0x18 (fw 0xc392).
+- Next: decode the G10P free-list layout (kext fill; A10 has stack base
+  +0x18, size +0x20, +0x28, PM state +0x3c/+0x50, top +0x40), and give the
+  geometry job a GPU-mapped stack. That needs a VM: drive the harness from
+  a userspace script that holds a VM (one compute job switches to it) and
+  passes the stack's VA to debugfs.
