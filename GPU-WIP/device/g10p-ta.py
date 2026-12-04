@@ -118,6 +118,7 @@ def main():
     ap.add_argument('--draw', type=int, default=0, help='insert a non-indexed triangle-list draw of N vertices (VDM INDEX_LIST, no vertex state) before the terminate')
     ap.add_argument('--vs0', type=int, default=0, help='ESL at code+0 (after the control job): 1 = stop, 2 = LoadShader of an sr-probe store kernel (buf+0xd8000/0xdc000)')
     ap.add_argument('--vs-pos', default='', help='with --vs0 3: vertex x,y per vertex as floats, e.g. "0,0;60,0;0,60" (z 0, w 1)')
+    ap.add_argument('--ppp', default='', help='full Rogue-order PPP block: key=val overrides of ispctl,ispa,ispb,outsel,pppctrl,vp (e.g. ispa=0xee0000)')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -150,13 +151,30 @@ def main():
         struct.pack_into('<I', buf.map, STREAM, TERMINATE)
     else:
         st = base + STREAM + 0x100
-        if a.draw:
+        if a.draw and a.ppp:
+            o = dict(ispctl=0, ispa=0x00ee0000, ispb=0, outsel=0x04000000, pppctrl=0x4a0, vp=1, wclamp=0x1e3ce508)
+            for kv in (x for x in a.ppp.strip("'\"").split(',') if '=' in x):
+                k_, v_ = kv.split('=')
+                o[k_] = int(v_, 0)
+            hdr = 1 | 2 | 4 | 1 << 16 | 1 << 17 | 7 << 18 | 1 << 21 | 1 << 25
+            words = [o['ispctl'], o['ispa'], o['ispb']]
+            if o['vp']:
+                hdr |= 1 << 11
+                words += list(struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, 32.0, 0.0, 1.0)))
+            words += [o['wclamp'], o['outsel'], 0, 0, 0, o['pppctrl'], 0x00040001, 0]
+            blk = [hdr] + words
+            struct.pack_into('<%dI' % len(blk), buf.map, STREAM + 0x100, *blk)
+            struct.pack_into('<8I', buf.map, STREAM, len(blk) << 8 | (st >> 32), st & 0xffffffff,
+                             0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE)
+            print('PPP block (%d words): %s' % (len(blk), ' '.join('%08x' % w for w in blk)), flush=True)
+        elif a.draw:
             struct.pack_into('<8I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff,
                              0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE)
             print('VDM stream: PPP state, draw %d vertices, terminate' % a.draw, flush=True)
         else:
             struct.pack_into('<3I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff, TERMINATE)
-        struct.pack_into('<3I', buf.map, STREAM + 0x100, 0x02000000, 0x00040001, 0)
+        if not (a.draw and a.ppp):
+            struct.pack_into('<3I', buf.map, STREAM + 0x100, 0x02000000, 0x00040001, 0)
     pages, pb = 0, 0
     if not a.no_fl:
         pb = parameter_buffer(f)

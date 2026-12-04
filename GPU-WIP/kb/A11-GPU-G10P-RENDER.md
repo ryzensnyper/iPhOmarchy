@@ -631,3 +631,8 @@ AGXMetalA11's VDMEncoderGen2 exactly in the block layout:
   object type, viewport), the VDM_STATE token (VS output size, cam size).
 - Note: the USC caches code across jobs. The post-render compute (its ESL
   also at code+0) ran the stale vertex kernel -> word 0xeeeeeeee.
+- draw04a/b: one full Rogue-order PPP block (header 0x023f0807: ispctl,
+  ISPA/B front, viewport 32/32/32/32/0/1, wclamp 0x1e3ce508, outsel
+  vtxsize 4, varyings 0, ppp_ctrl 0x4a0, terminate) with NDC positions,
+  with and without the viewport: TA + fragment complete, VS runs, still
+  nothing binned. Next suspect: VDM_STATE (VS output size) / output op.
