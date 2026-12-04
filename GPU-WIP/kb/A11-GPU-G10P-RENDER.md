@@ -17,7 +17,9 @@ Ops the kext emits (size = bytes the encoder reserves; cursor at encoder+0x68):
 
 | op | first word | size | kext site | meaning | fw handler |
 |----|-----------|------|-----------|---------|-----------|
-| 0x01 | 0x101 / 0x201 / 0x801 | 4 | 436c8 / 40e84 / 448f8 | wait, event bits << 8 (compute 1; 2 and 8: TBD which is TA/3D) | 0xdaba |
+| 0x01 | 0x101 / 0x201 / 0x801 | 4 | 436c8 / 40e84 / 448f8 | wait, event bits << 8: **compute 1, 3D 2, TA 8** (each job class's wait method) | 0xdaba |
+| 0x05 | reg << 12 \| src << 8 \| 5, value | 8 | 40ea8 | RGX write32; src 2 = immediate next word | 0xdba2 |
+| 0x0b | reg << 12 \| 0xb, mask, value | 12 | 40ec4 | RGX poll until (reg & mask) == value | 0xdc42 |
 | 0x18 | 0x40000018 | 4 | 58b50 | End (the encoder's close; returns the stream's address, stored at cmd+useq) | 0x10820 |
 | 0x19 | 0x19 / 0x80000019 | 0x20 | 58c1c | timestamp before (bit 31) / after a job; per command type offsets (TA 0x57c..0x5a4); optional, our compute jobs work without | 0xdd8e |
 | 0x1f | 0x1f, flag bits 27/28/31 | 0x10 | several | TBD (around TA/compute starts, conditional) | 0xe09c |
@@ -84,14 +86,60 @@ Rogue correspondence: **0x14c68/70/78/80/88 = A10 0xc08/10/18/20/28 + 0x14060**
 
 Finalize3D (0x25) and 0x27 write no RGX directly (calls); 0x26 writes 0x14420 <- 2.
 
+## Command types and the 3D side (second pass)
+
+Command type (first word), from the kext's timestamp helper (kext 0x58c10,
+switch on cmd[0]): **0 geometry** (stamps around +0x57c..+0x5a4), **1
+fragment** (+0x8d0..+0x8f8), **3 compute** (+0x28c..+0x2b4; the driver's
+type 3), 2 another command (+0x5fc..+0x628), TBD.
+
+**3D command** (kext 0x403d4..0x40638), the A10 layout almost verbatim:
+32-bit registers at **+0x3b0**, 64-bit at **+0x68**, microsequence address /
+size at **+0x14 / +0x18**; cmd[+0x8ac] -> Start3D +0x40 (scheduling token),
+cmd[+0x8b4] -> Start3D +0x64 and Finalize3D +0x04, u64 cmd[+0x8a0] ->
+Finalize3D +0x08 (stamp address, value).
+
+**Start3D (0x24, 0x74 bytes)**: +0x04 cmd+0x3b0, +0x08 cmd+0x68, +0x0c PM slot,
++0x10 units + 8, +0x14 cmd+0x860, +0x18 cmd+0x864 (partial-render words),
++0x1c cmd+0x890 (skip), +0x20 channel, +0x24 cmd, +0x28 cmd[+0xc], +0x2c..+0x3c
+kext 3D-object fields, +0x40 cmd[+0x8ac], +0x44 flag, +0x48 cmd+0x748, +0x4c
+cmd+0x8c0, +0x50..+0x60 flags, +0x64 cmd[+0x8b4], +0x68 u64 sequence, +0x70
+context state + 0x6c (cancel). The A10's Start3D, with the sequence widened
+to 64 bits and the partial/skip words moved into the command.
+
+**Finalize3D (0x25, 0x48 bytes)**: +0x04 cmd[+0x8b4], +0x08 u64 cmd[+0x8a0],
++0x10 PM slot, +0x14 counter, +0x18 1, +0x1c units + 8, +0x20 cmd+0x890,
++0x24 cmd+0x860, +0x28 channel, +0x2c cmd, +0x30 cmd[+0xc], +0x34 cmd+0x8c0,
++0x38 flag, +0x3c, +0x40 0, +0x44 offset to End. The A10's Finalize3D less
+one word.
+
+**After the 3D wait** the kext's wait method also emits: op 5 RGX 0x10a10 <- 0x10,
+then op 0xb poll RGX 0x15030 until (v & 0x800001ff) == 0x800001ff.
+
+So a plain render is StartTA, wait 0x801, FinalizeTA, End on the geometry
+queue and Start3D, wait 0x201 (+ write/poll), Finalize3D, End on the fragment
+queue. 0x26/0x27 are the kext's other 3D path (TBD: partial render?).
+
+**TA command fill** (kext 0x44704; x1 = command, x2 = kext TA object):
+R32 (cmd+0x3b4): [0] 0x20000 and [1] 0x88 constant, [2] flag bits (2, 0x800
+conditional, bits from object bytes 0xcd2/0xcd8), [3..6] object +0xd90 (16
+bytes), [7] object +0xda0. R64 (cmd+0x30): [0] 0 / 0x100 / 0x200 by object
+byte 0x850, [1] constant 0x1e3ce5081e3ce508, [2] object +0xcf0 (region
+header), [3] +0xce0 (tail pointers), [4..5] +0xd80, [6..7] +0xc48, [8] 1, [9]
++0xc08, [10] +0xba8 & ~3, then one per GPU unit (cmd+0x88 + 8i): object
++0xc98 + i * [+0xca0] | [+0xca4] << 1 | 1. The unit count comes from the
+device (3 on the A11: the firmware's 3D loop selects units 0..2).
+
+PM slot reads in StartTA: +0xa0, +0xa4, +0xa8, +0xac, +0xb0, +0xb4, +0xb8:
+the A10 slot layout (mlist, mtile array, vheap table, skip).
+
 ## Next
 
-1. StartTA words +0x1c..+0x4c and the kext TA-object fields behind them; the
-   kext's TA command fill (kext 0x44704) for what goes into the register arrays.
-2. Start3D (kext 0x404e4) and Finalize3D argument layouts; which of 0x25/0x26/0x27
-   a plain render uses.
-3. Which wait (0x201 / 0x801) belongs to TA and 3D; the command types and the
-   3D command's offsets (useq, scheduling descriptor).
-4. Free list and PM structures (A10's carried over?), unit counts of the loops.
-5. Name the registers from the A10 slot names (pvr_apple_t8010.c
-   geom/frag_job_init) where the shift holds.
+1. Name the registers: what the kext TA/3D-object fields are (Metal's
+   userspace arguments), e.g. which is the VDM control stream base (TA R64
+   [10] = object +0xba8 & ~3 is a candidate); the 3D command fill.
+2. The free list structure (StartTA +0x0c; read in helper calls).
+3. The geometry/fragment queues' setup in the init data (work rings 0/1,
+   queue objects), as compute's; the stamps the finalize ops write.
+4. Then Phase 2.2: a DEBUG clear-only fragment job, adapting the A10
+   writers (pvr_apple_layout.c) to these layouts.
