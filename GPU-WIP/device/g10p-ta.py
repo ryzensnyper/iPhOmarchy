@@ -97,6 +97,13 @@ def main():
     ap.add_argument('--pb-tags', action='store_true', help='kernel tags empty parameter-buffer pages before the fragment job (flags|64)')
     ap.add_argument('--pb-tags2', action='store_true', help='second PB tag pattern page<<24|index<<8|0x11 (flags|64|128)')
     ap.add_argument('--pb-fill', type=lambda x: int(x, 0), help='fill empty PB pages with this word (low 16 bits must be 0; flags|64|256)')
+    ap.add_argument('--s3d-flags', type=int, default=0, help='bit0: Start3D +0x54 = 1 (flags|512), bit1: +0x50 = 1 (flags|1024)')
+    ap.add_argument('--r18', type=lambda x: int(x, 0), help='0x10038 value (kext: 0x100/0x200 | 0x40/0x80 | byte << 16; 0 = both clear)')
+    ap.add_argument('--r16-rgn', action='store_true', help='0x16040 = the geometry region headers (base+RGN)')
+    ap.add_argument('--eot2', type=int, default=0, help='second EOT pair r64[4]/[5] (0x15108/0x15100, us+0x518/0x520): 1 = prog, 2 = swapped')
+    ap.add_argument('--all-prog-tags', action='store_true', help='every program data word (r64 2,4,5,13,15 and r32 1) -> unmapped tag')
+    ap.add_argument('--r16-mtile', action='store_true', help='0x16040 = the geometry mtile array (base+MTILE)')
+    ap.add_argument('--post-compute', action='store_true', help='a checked compute job in this VM after the render (PM write-back lands)')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -112,6 +119,7 @@ def main():
     buf = U.BO(dev, vm, gen + BO_OFF, BO_SIZE)
     r = dev.ioctl(U.CREATE_CONTEXT, struct.pack('<IIiIQIIQ', U.CTX_TYPE_COMPUTE, 0, 0, 0, 0, 0, vm, 0))
     ctx = struct.unpack_from('<I', r, 12)[0]
+    cctx = ctx
 
     # control job: the VM works and is now the GPU's current one
     ms, err = P.run_kernel(dev, ctx, usc, code, stream, state, out,
@@ -205,6 +213,25 @@ def main():
             if f32[i] == 0:
                 f32[i] = 0x01000000 * (i - 6) | 0x40
         print('f32 %s' % ' '.join('%#x' % x for x in f32), flush=True)
+    if a.r18 is not None:
+        f64[18] = a.r18
+    if a.r16_rgn:
+        f64[16] = base + RGN
+        print('0x16040 = region headers %#x' % f64[16], flush=True)
+    if a.eot2:
+        hdr, dat = prog
+        f64[4], f64[5] = (hdr, dat) if a.eot2 == 1 else (dat, hdr)
+        print('second EOT pair 0x15108 %#x 0x15100 %#x' % (f64[4], f64[5]), flush=True)
+    if a.all_prog_tags:
+        for i in (2, 4, 5, 13, 15):
+            f64[i] = 0x70000004 + i * 0x1000000
+        for i in (12, 14):
+            f64[i] = 2
+        f32[1] = 0x7f000004
+        print('program tags: r64 %s r32 %#x' % (' '.join('%#x' % f64[i] for i in (2, 4, 5, 12, 13, 14, 15)), f32[1]), flush=True)
+    if a.r16_mtile:
+        f64[16] = base + MTILE
+        print('0x16040 = mtile array %#x' % f64[16], flush=True)
     if a.vheap_tags:
         # tag = 0x5_0000_0000 | buffer id << 24 | word offset: a fault VA names its source word
         for bid, off in ((0x31, VHEAP), (0x32, MTILE + 0x800)):
@@ -216,6 +243,7 @@ def main():
     flags |= 8 if a.pm_tags else 0
     flags |= 64 if a.pb_tags else 0
     flags |= 192 if a.pb_tags2 else 0
+    flags |= (512 if a.s3d_flags & 1 else 0) | (1024 if a.s3d_flags & 2 else 0)
     if a.pb_fill is not None:
         assert a.pb_fill & 0xffff == 0
         flags |= 64 | 256 | a.pb_fill
@@ -251,6 +279,23 @@ def main():
                     print('  %s+%04x %s' % (name, o, ' '.join('%08x' % x for x in w)))
         nz = [i for i in range(0, BO_SIZE, 0x1000) if any(buf.map[i:i + 0x1000])]
         print('  non-zero 4 KiB pages: %s' % ' '.join('%#x' % i for i in nz[:40]))
+    if a.post_compute:
+        # the firmware returns the fragment job's pages to the free list at its
+        # next event: run that event while this VM (the stack) is still mapped
+        st0 = bytes(buf.map[STACK:STACK + 0x400])
+        out.map[0:4] = b'\0\0\0\0'
+        ms, err = P.run_kernel(dev, cctx, usc, code, stream, state, out,
+                               (A.mov(4, 0x22222222) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2)).hex(),
+                               32, 32)
+        v = struct.unpack_from('<I', out.map, 0)[0]
+        print('post-render compute: %s, word %#x' % ('%.1f ms' % ms if ms is not None else err, v), flush=True)
+        st1 = bytes(buf.map[STACK:STACK + 0x400])
+        ch = [o for o in range(0, 0x400, 4) if st0[o:o + 4] != st1[o:o + 4]]
+        print('free-list stack words changed: %d%s' % (len(ch), (' at ' + ' '.join('+%#x' % o for o in ch[:16])) if ch else ''), flush=True)
+        for o in sorted(set(c & ~0x1f for c in ch))[:8]:
+            print('  stack+%03x %s' % (o, ' '.join('%08x' % x for x in struct.unpack_from('<8I', st1, o))))
+        if v != 0x22222222:
+            res = 1
     # an after-job compute check runs from the shell script
     return res
 

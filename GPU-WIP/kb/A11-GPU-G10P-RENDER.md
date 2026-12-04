@@ -472,3 +472,35 @@ Type 6 objects only manage the free list after the 3D pass
   stall sits after the ISP, around the 0x16040 unit (r64[16] = desc+0x810 =
   GPU VA of the object passed to kext 0x18f8: vtable +0x98/+0xa0/+0xa8 give
   VA/size/CPU pointer, +0x80 a submission counter, +0xc0[+0x2c] -> desc+0x808).
+
+### FIRST COMPLETE RENDER PASS (frag40..42, 2026-12-04 late)
+
+**r64[16] (0x16040) = the geometry job's macrotile array** (PM slot +0xa8
+buffer, {i << 24 | region offset, 0x08001700 + k}, last entry flagged 0x80)
+with r64[17] (0x16048) = 0x14 (0x20 works too): the fragment job on the TA's
+PM slot **completes** (stamps 1/1, 0x16058 = 3, 0x15030 back to 0x800001ff).
+The 3D PM load never programs the mtile array itself; the 3D command
+passes it.
+
+Working set (g10p-ta.py): `--frag-regs --frag-bufs 16 --bg-eot --progs
+--geom --pm-copy 1 --pb-fill 0xc0000000 --r16-mtile --post-compute`:
+
+- geometry: as ta4 plus TA r64[4] = 0xa000, r64[5] = 0x88;
+- before the fragment job: PM catalogue set copied to the second space
+  (slot +0x30/+0x38, +0x70/+0x78), empty PB pages filled with terminate
+  words 0xc0000000 (the terminate-only VDM stream leaves the control stream
+  unwritten);
+- fragment: bg r64[1]/[2] and EOT r32[0]/[1] = {2, ESL | 4} (stop-only ESL),
+  r64[0] 0xa000, r64[3] 0x88, r32[2..7] line floats, r32[8] 0x40004,
+  r32[12] 0x1f, r64[10] = region headers, r64[16] = mtile array,
+  r64[17] = 0x14.
+
+The firmware returns the pages to the free list at its **next event**, not at
+completion: a compute job in the same VM after the render makes the PM write
+all 45 pages (40 data + the five page-table pages fb, fa, f9, e4, e3) back to
+the stack (+0x34c..+0x3fc). Without it the write lands after the VM is gone
+(the old "PM write-back fault" at stack + 0x3c0, requester 0x1) and the next
+job times out; the driver resets and recovers.
+
+No program was fetched in this pass (empty tiles; terminate-only control
+streams), so the background/EOT words are still unverified.
