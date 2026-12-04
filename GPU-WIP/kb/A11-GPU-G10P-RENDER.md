@@ -600,7 +600,8 @@ AGXMetalA11's VDMEncoderGen2 exactly in the block layout:
   0x30/0x40, ...) | (0x8040 unless arg3) | flatshade << 1, i.e.
   VDM_STATE0 with vs_data_addr_present. The PDS data/code words are replaced
   by ESL config words; tokens precomputed in VertexProgramVariantESLState
-  +0x56c (16 bytes each). Not yet traced: how the ESL address lands.
+  +0x56c (16 bytes each; six precomputed variants). Not yet traced: how
+  the ESL address lands.
 - **PPP state** (encodeAndEmitRenderState 0x209d453fc, cursor ctx+0x28):
   each state block is copied to a data buffer and referenced by a 2-word
   PPP_STATE_UPDATE `{word_count << 8 | addr >> 32, addr}`; block sizes seen
@@ -678,10 +679,10 @@ One 4-byte instruction per output slot; there is no "position" opcode.
 Apple's shaders (A11 USC):
 
 ```
-2: 0119 4380   st_var r3, slot 3      ; passthrough_vertex
-6: 0111 4080   st_var r2, slot 0
-a: 0109 4180   st_var r1, slot 1
-e: 0181 8042   st_var r0, slot 2, last-output flag
+0x32 0119 4380   st_var r3, slot 3      ; passthrough_vertex
+0x36 0111 4080   st_var r2, slot 0
+0x3a 0109 4180   st_var r1, slot 1
+0x3e 0181 8042   st_var r0, slot 2, last-output flag
 ```
 
 Byte layout (little-endian halfwords), and the 4-byte op the USC decodes:
@@ -730,8 +731,9 @@ outputs consumed by the TA, each output must be an `st_var`; a lone
 
 Ctor `VDMEncoderGen2<ESLEncoder, VsStateConfig>::VsStateToken::VsStateToken`
 `0x209d616f8` (args: `ESLEncoder* x1, const VsStateConfig* x2`, then
-`w3` = arg_a (bool), `w4` = arg_b (2 bits used); the trailing `bool` in
-the mangled name is unused by the body).
+`w3` = arg_a (bool), `w4` = arg_b (uint; bits 0:1 = Rogue `flatshade_control`:
+0 = VERTEX_0, 1 = VERTEX_1, 2 = VERTEX_2 — the only values the ESL state
+precomputes); the trailing `bool` in the mangled name is unused by the body).
 
 Output token = 4 × u32 (16 bytes):
 
@@ -779,9 +781,9 @@ w2 |= (q == const2) ? 0 : (q << 2) & 0xf         // const2 = [0x2138ba1cc] = 0x1
 **word3** = `byte(cfg+0xc)` — the VS output count (Rogue `VDM_STATE4`-ish).
 [static: 0x209d6183c]
 
-**arg_a** (w3): if non-zero, 0x8040 is cleared. Meaning unknown; the
-4 precomputed variants in the ESL state enumerate (0,0), (1,0), (0,1), (1,1).
-**arg_b** (w4): 2-bit `flatshade_control`.
+**arg_a** (w3): if non-zero, 0x8040 is cleared. Meaning unknown.
+**arg_b** (w4): 2-bit `flatshade_control` (0/1/2 are the Rogue
+VERTEX_0/1/2 values; the ESL state precomputes all three).
 
 **Where each input comes from.** `cfg` = `VsStateConfig` built by
 `VsStateConfigGen1` (`0x209d61410`) from the two flatbuffers in the
@@ -803,13 +805,17 @@ compiled shader object's `__GPU_METADATA,__vertex` /
 are not recoverable from the binary alone [static, semantics = hypothesis].
 
 **Emit path** (`emitVertexProgramVariantAndArguments`, `0x209d51dec`):
-the ESL state precomputes **4 tokens** (arg_a × arg_b) into
-`VertexProgramVariantESLState+0x56c..0x5fc` (ctor `0x209e3ed98`, four
-calls with (0,0),(1,0),(0,1),(1,1)). At draw time the tokens are copied
-into the per-draw argument table; the emitter copies token
-`idx = (w6 & 1) | ((w7 & 1) << 1)` (w6/w7 = the `j`/`h` args) to the
-command buffer and rewrites **word2's upper 26 bits** with
-`ESL_va & ~0x3f`, keeping word2's low 6 bits:
+the ESL state precomputes **6 tokens** (arg_a × arg_b, index
+`2*flatshade + arg_a`) into `VertexProgramVariantESLState+0x56c..0x5cb`
+(ctor `0x209e3e640`; six calls at `0x209e3edc0`–`0x209e3eee0` with
+(w3,w4) = (0,0),(1,0),(0,1),(1,1),(0,2),(1,2), stored at +0x56c, +0x57c,
++0x58c, +0x59c, +0x5ac, +0x5bc). At draw time the emitter reads 16 bytes
+from the argument table (`x2`, at `+0x784 + 16*idx`; the copy from the
+ESL state happens somewhere upstream, not traced) and writes them to the
+command buffer; `idx = (h << 1) | (j & 1)` (j/h = the `unsigned`/
+`unsigned char` trailing args; `bfi w8, w24, #1, #31`). It then rewrites
+**word2's upper 26 bits** with `ESL_va & ~0x3f`, keeping word2's low 6
+bits:
 
 ```
 x10 = ESL_va & ~0x3f ; bfxil x10, token_word2, #0, #6 ; word2' = x10
