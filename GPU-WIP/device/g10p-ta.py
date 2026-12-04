@@ -104,6 +104,7 @@ def main():
     ap.add_argument('--all-prog-tags', action='store_true', help='every program data word (r64 2,4,5,13,15 and r32 1) -> unmapped tag')
     ap.add_argument('--r16-mtile', action='store_true', help='0x16040 = the geometry mtile array (base+MTILE)')
     ap.add_argument('--post-compute', action='store_true', help='a checked compute job in this VM after the render (PM write-back lands)')
+    ap.add_argument('--eot-store', action='store_true', help='EOT program launches a shader that stores 0x33333333 to out+0x100')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -232,6 +233,17 @@ def main():
     if a.r16_mtile:
         f64[16] = base + MTILE
         print('0x16040 = mtile array %#x' % f64[16], flush=True)
+    if a.eot_store:
+        # EOT: its own ESL at code +0x3000, LoadShader of a store kernel at +0x3040
+        E2, chunks = 0x3000, 2
+        k = A.addr(2, base + 0xf0000) + A.mov(4, 0x33333333) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
+        code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4
+        code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xf0000:0xf0010] = struct.pack('<4I', *[0xdeadbeef] * 4)
+        f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
+        print('EOT store program: %#x %#x, kernel %d B' % (f32[0], f32[1], len(k)), flush=True)
     if a.vheap_tags:
         # tag = 0x5_0000_0000 | buffer id << 24 | word offset: a fault VA names its source word
         for bid, off in ((0x31, VHEAP), (0x32, MTILE + 0x800)):
@@ -279,6 +291,8 @@ def main():
                     print('  %s+%04x %s' % (name, o, ' '.join('%08x' % x for x in w)))
         nz = [i for i in range(0, BO_SIZE, 0x1000) if any(buf.map[i:i + 0x1000])]
         print('  non-zero 4 KiB pages: %s' % ' '.join('%#x' % i for i in nz[:40]))
+    if a.eot_store:
+        print('EOT store word: %#x (0x33333333 = the end-of-tile shader ran)' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     if a.post_compute:
         # the firmware returns the fragment job's pages to the free list at its
         # next event: run that event while this VM (the stack) is still mapped
@@ -296,6 +310,8 @@ def main():
             print('  stack+%03x %s' % (o, ' '.join('%08x' % x for x in struct.unpack_from('<8I', st1, o))))
         if v != 0x22222222:
             res = 1
+        if a.eot_store:
+            print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     # an after-job compute check runs from the shell script
     return res
 

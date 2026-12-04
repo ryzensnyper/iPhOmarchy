@@ -504,3 +504,24 @@ job times out; the driver resets and recovers.
 
 No program was fetched in this pass (empty tiles; terminate-only control
 streams), so the background/EOT words are still unverified.
+
+### Minimal render pass and the first fragment-side shader (frag43..45)
+
+- **Only r64[16] = macrotile array was missing.** Without the PM catalogue
+  copy and without the terminate fill the pass still completes (frag43a/b,
+  frag44m). The earlier ctx-4 VA-0 read and the unwritten control stream
+  were symptoms of the wrong 0x16040 value, not separate problems.
+- Minimal args: `--frag-regs --frag-bufs 16 --bg-eot --progs --geom
+  --r16-mtile --post-compute`.
+- With every program data word tagged (frag43c) the fault is at
+  **0x2c7f000000 = USC code base + r32[1] & ~0x3f**: the end-of-tile program
+  (r32[0]/[1] = 0x15378/0x15380) is launched from the USC code heap like a
+  compute program.
+- **The end-of-tile program runs a USC shader** (frag45): EOT pair
+  {2, (usc + 0x3000) | 8}, ESL = LoadShader(usc + 0x3040, 2 chunks) + stop,
+  kernel = compute-style addr/mov/store32/wait/end writing 0x33333333 to the
+  test buffer. The word appears after the next job's cache flush (the DEBUG
+  render path does not flush after the fragment job; compute's cache command
+  0x40 should follow it).
+- Next: background program effect, a real tile write-out (pixel back end
+  emit from the EOT shader), geometry with real primitives.
