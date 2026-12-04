@@ -291,7 +291,7 @@
     opcode 0x05, bit 26 set, bit 46 and the long-length bit 47 set,
     byte 6 = 0x12 (32-bit, mask x), data/base/index in 16-bit halves,
     Ot (bit 24) clear = register offset scaled by the element size.
-    8 bytes. [device-proven, 14Lx/14Lz]
+    8 bytes. [device-proven, 14Lx/14Ly/14Lz]
 
     Apple's vertex shaders (ds-g10p/*.g10p-o, not redistributable) all use
     this exact form for the vertex loads: opcode 0x05, byte 5 = 0xc0
