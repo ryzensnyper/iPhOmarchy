@@ -536,3 +536,19 @@ streams), so the background/EOT words are still unverified.
   0x15300, 0x15020, 0x15048 = 0x300 change nothing visible.
 - Both shaders run in one pass: background 0x44444444, end of tile
   0x33333333, job completes, PM pages return, later jobs pass.
+
+### How the fragment programs run (frag49..54)
+
+Probe shaders launched by the background and end-of-tile ESLs
+(LoadShader + stop, 2 chunks) on the 64x64 render (2x2 tiles of 32 px):
+
+- sr48 (compute: thread_position_in_threadgroup.x) = 0, sr80 = 32,
+  sr0 = 1, sr1 = 1 in both programs; indexing stores by sr48/sr80/sr0/sr1
+  writes exactly one word.
+- A load/add/store counter in each program ends at **1** (end of tile 1,
+  background 1).
+- So each program runs as **one thread, apparently once per render** (or the
+  four tiles' runs see identical special registers). It is not yet a
+  per-pixel launch: the ESL format for fanning out over a tile (Apple's
+  BackgroundObjectProgramVariant / EndOfTileEmitter ESLs) is the next
+  thing to decode, together with the pixel back end.

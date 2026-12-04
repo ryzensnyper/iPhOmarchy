@@ -107,6 +107,9 @@ def main():
     ap.add_argument('--eot-store', action='store_true', help='EOT program launches a shader that stores 0x33333333 to out+0x100')
     ap.add_argument('--bg-store', action='store_true', help='background program launches a shader that stores 0x44444444 to buf+0xf0010')
     ap.add_argument('--set', default='', help='register overrides, e.g. f32:9=0x300,f64:7=0x300')
+    ap.add_argument('--eot-sr', action='store_true', help='EOT shader: buf[0xe0000 + sr48*4] = sr0, buf[0xe8000 + sr48*4] = sr80')
+    ap.add_argument('--bg-sr', action='store_true', help='background shader: C[sr0] = sr1+0x20, D[sr1] = sr0+0x20 at buf+0xe4000/0xec000; enables bg')
+    ap.add_argument('--count', action='store_true', help='EOT and bg shaders increment counters at buf+0xf0100 / +0xf0200 (load/add/store); enables bg')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -235,6 +238,50 @@ def main():
     if a.r16_mtile:
         f64[16] = base + MTILE
         print('0x16040 = mtile array %#x' % f64[16], flush=True)
+    if a.count:
+        chunks = 2
+        for E, off, regs in ((0x3000, 0xf0100, 'eot'), (0x3400, 0xf0200, 'bg')):
+            k = A.addr(4, base + off) + A.mov(0, 0) + A.wait(2)
+            k += A.load32(1, 4, 0) + A.wait(8) + A.iadd_imm(1, 1, 1) + A.wait(4) + A.store32(1, 4, 0) + A.wait(2) + A.end()
+            code.map[E + 0x40:E + 0x40 + len(k)] = k
+            ls = 0x1001f | (((usc + E + 0x40) & 0xffffffff) >> 6) << 38
+            ls = (ls & ~0xf0) | chunks << 4
+            code.map[E:E + 10] = struct.pack('<QH', ls, 0x0108)
+            buf.map[off:off + 4] = b'\0\0\0\0'
+            word = [2, ((usc + E) & 0xffffffff) | 4 * chunks]
+            if regs == 'eot':
+                f32[0:2] = word
+            else:
+                f64[1:3] = word
+        f32[11] |= 0x200
+    if a.bg_sr:
+        E3, chunks = 0x3400, 2
+        k = A.addr(4, base + 0xe4000) + A.addr(6, base + 0xec000)
+        k += A.get_sr(0, 0) + A.get_sr(1, 1) + A.wait(4)
+        k += A.iadd_imm(8, 1, 0x20) + A.iadd_imm(9, 0, 0x20) + A.wait(4)
+        k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.end()
+        code.map[E3 + 0x40:E3 + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E3 + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4
+        code.map[E3:E3 + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xe4000:0xe8000] = b'\xef\xbe\xad\xde' * (0x4000 // 4)
+        buf.map[0xec000:0xf0000] = b'\xef\xbe\xad\xde' * (0x4000 // 4)
+        f64[1:3] = [2, ((usc + E3) & 0xffffffff) | 4 * chunks]
+        f32[11] |= 0x200
+    if a.eot_sr:
+        E2, chunks = 0x3000, 2
+        k = A.addr(4, base + 0xe0000) + A.addr(6, base + 0xe8000)
+        # A[sr0] = sr1 | 0x100, B[sr1] = sr0 | 0x100 (iadd_imm can only add 0..63: use mov+tag via sr)
+        k += A.get_sr(0, 0) + A.get_sr(1, 1) + A.wait(4)
+        k += A.iadd_imm(8, 1, 0x20) + A.iadd_imm(9, 0, 0x20) + A.wait(4)
+        k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.end()
+        code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4
+        code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xe0000:0xf0000] = b'\xef\xbe\xad\xde' * (0x10000 // 4)
+        f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
+        print('EOT sr program: %#x %#x, kernel %d B' % (f32[0], f32[1], len(k)), flush=True)
     if a.eot_store:
         # EOT: its own ESL at code +0x3000, LoadShader of a store kernel at +0x3040
         E2, chunks = 0x3000, 2
@@ -327,8 +374,19 @@ def main():
             print('  stack+%03x %s' % (o, ' '.join('%08x' % x for x in struct.unpack_from('<8I', st1, o))))
         if v != 0x22222222:
             res = 1
+        if a.count:
+            print('invocations: end of tile %d, background %d' % (struct.unpack_from('<I', buf.map, 0xf0100)[0], struct.unpack_from('<I', buf.map, 0xf0200)[0]), flush=True)
         if a.bg_store:
             print('background store word after the post-render job: %#x' % struct.unpack_from('<I', buf.map, 0xf0010)[0], flush=True)
+        if a.eot_sr:
+            for name, off in (('A[sr0] = sr1+0x20', 0xe0000), ('B[sr1] = sr0+0x20', 0xe8000), ('bg C[sr0]', 0xe4000), ('bg D[sr1]', 0xec000)):
+                w = struct.unpack_from('<4096I', buf.map, off)
+                idx = [i for i, x in enumerate(w) if x != 0xdeadbeef]
+                vals = sorted(set(w[i] for i in idx))
+                print('%s: %d words written, index %s..%s, %d distinct values: %s' % (
+                    name, len(idx), idx[0] if idx else '-', idx[-1] if idx else '-', len(vals),
+                    ' '.join('%#x' % v for v in vals[:12])), flush=True)
+                print('   first: %s' % ' '.join('%d:%#x' % (i, w[i]) for i in idx[:40]), flush=True)
         if a.eot_store:
             print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     # an after-job compute check runs from the shell script
