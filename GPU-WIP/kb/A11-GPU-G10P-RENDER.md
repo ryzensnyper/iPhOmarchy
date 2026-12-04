@@ -644,15 +644,18 @@ AGXMetalA11's VDMEncoderGen2 exactly in the block layout:
   region clip + viewport block hdr 0xc00 {clip (w-1)>>5, (h-1)>>5; a0 w/2,
   m0 w/2, a1 h/2, m1 -h/2, a2 0, m2 1.0}; ISP block hdr 0x1f {ISPCTL
   0x40000, ISPA 0x2e0f00, ISPB 0x0e000000, back = front}; DBSC hdr 0x20 {0};
-  hdr 0x210000 {WCLAMP 0x1e3ce508, PPP_CTRL 0x4a0}; OUTSEL hdr 0x20000.
+  hdr 0x210000 {WCLAMP 0x1e3ce508, PPP_CTRL 0x4a0}; OUTSEL hdr 0x20000
+  with word 0 (OUTSEL = 0; superseded by the 2026-12-05 section below:
+  the pipeline's 0x210000 at +0x1c8 is NOT an OUTSEL value).
 - With all of that in one Rogue-order block, z 0.5, PPP_CTRL 0x4a0 or 0,
   VS output count 4/8/16: VS runs, TA + fragment complete, **still nothing
   binned**.
 - draw07g: PPP address unmapped -> fault VA 0x808000000 requester 0x02, TA
   times out (recovered): **the PPP block is fetched**.
-- Open: vertex output op semantics / position slot layout, VsStateToken
-  word1/word2 fields, OUTSEL vtxsize units, whether G10 PPP words after the
-  ISP block still follow Rogue's order.
+- Open (mostly answered in the 2026-12-05 section below): vertex output
+  op semantics / position slot layout, VsStateToken word1/word2 fields,
+  OUTSEL vtxsize units, whether G10 PPP words after the ISP block still
+  follow Rogue's order.
 
 ## Vertex output and binning (offline RE, 2026-12-05)
 
