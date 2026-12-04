@@ -21,7 +21,13 @@ timeout 30 modprobe -r brcmfmac_wcc brcmfmac; echo "brcmfmac unload $?"
 mk="gfxkf: suspend $(cut -d' ' -f1 /proc/uptime)"; echo "$mk" > /dev/kmsg
 sync
 echo "suspending at $(date +%T) (battery $t)"
+w=/sys/devices/platform/soc/236000100.smc/macsmc-input/power/wakeup_count
+echo "button wakeups before: $(cat $w)"
+# powerd arms the wakeup-event check with its own saved count: re-arm it
+# with the current one, or an event since then fails the write (EBUSY)
+cat /sys/power/wakeup_count > /sys/power/wakeup_count
 echo mem > /sys/power/state; echo "state write $? at $(date +%T)"
+echo "button wakeups after: $(cat $w)"
 touch $T/resumed
 timeout -k 5 300 sh -c "while kill -0 $p 2>/dev/null; do sleep 1; done"
 wait $p; echo "jobs exit $?"; tail -2 $T/susp-jobs.log
