@@ -93,6 +93,10 @@ def main():
     ap.add_argument('--r17', type=lambda x: int(x, 0), help='0x16048 value ("buf" offsets: >=0x1000 means base+off>>2)')
     ap.add_argument('--f32-tags', action='store_true', help='tag zero 32-bit fragment registers 9,10,11,14')
     ap.add_argument('--pm-tags', action='store_true', help='kernel tags zero PM slot state words before the fragment job (flags|8)')
+    ap.add_argument('--pm-copy', type=int, default=0, help='1: copy TA PM catalogue set to the zero sets (flags|16), 2: move it (flags|32)')
+    ap.add_argument('--pb-tags', action='store_true', help='kernel tags empty parameter-buffer pages before the fragment job (flags|64)')
+    ap.add_argument('--pb-tags2', action='store_true', help='second PB tag pattern page<<24|index<<8|0x11 (flags|64|128)')
+    ap.add_argument('--pb-fill', type=lambda x: int(x, 0), help='fill empty PB pages with this word (low 16 bits must be 0; flags|64|256)')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -210,6 +214,12 @@ def main():
         if a.frag_units else [0, 0, 0]
     flags |= (2 if a.own_slot else 0) | (4 if a.own_fl else 0)
     flags |= 8 if a.pm_tags else 0
+    flags |= 64 if a.pb_tags else 0
+    flags |= 192 if a.pb_tags2 else 0
+    if a.pb_fill is not None:
+        assert a.pb_fill & 0xffff == 0
+        flags |= 64 | 256 | a.pb_fill
+    flags |= {0: 0, 1: 16, 2: 32}[a.pm_copy]
     rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154, flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,
                       base + STACK if pages else 0, pages, 0, base + FL38, base + FL58,

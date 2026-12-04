@@ -440,3 +440,35 @@ cannot find a page-table base (a bad table base still reports the
 translated VA 0). The mtile array is {i << 24 | region offset (0x28·k), 0x08001700 + k}.
 Type 6 objects only manage the free list after the 3D pass
 (fw 0xc622 -> 0x17890 / 0x17be0).
+
+### PM MMU contexts and the control stream (frag27..32)
+
+- The firmware's PM context IDs come from the literal pool at fw 0x85d0:
+  **TA {2, 1, 3}, 3D {5, 4, 6}** (globals 0x8dbc0..0x8dbd4). The PM load
+  (fw 0x15fa4, r1 = 0 TA / 1 3D) invalidates them through 0x17020
+  (ctx << 3 | 4) and writes the PM slot's state words into the MMU block:
+  slot +0x10/+0x18 -> 0x17200 (TA) / 0x17240 (3D), +0x30/+0x38 -> 0x17280 /
+  0x172c0, +0x50/+0x58 -> 0x17310 / 0x17350, +0x70/+0x78 -> 0x17390 / 0x173d0,
+  +0x90 -> 0x17300 / 0x17308, +0x98 -> 0x17410 / 0x17418, +0x08 -> 0x14450 /
+  0x14458, +0x00 -> 0x14480 / 0x14488, +0xa0 (& ~0xf) -> 0x14440 / 0x14448.
+- After the geometry job the slot holds one PM space: +0x10 = PB page 0xfb
+  | 1 (the page catalogue the PM built: +0 -> dir 0xc3fa -> PT 0xc3f9 -> 20
+  pages ff..e9; +0x20 -> dir 0xc3e4 -> PT 0xc3e3 -> 20 pages e8..d3),
+  +0x18 = 0x2_00000001, +0x50 = 0x10000, +0x58 = 0x2_00010000. +0x30/+0x38,
+  +0x70/+0x78 stay zero.
+- The fault "VA 0, ctx 4" was the 3D's PM context 4 reading the control
+  stream through the empty second set. **Copying +0x10/+0x18 -> +0x30/+0x38 and
+  +0x50/+0x58 -> +0x70/+0x78 before the fragment job fixes it** (TAJ1 flag 16).
+- The control stream (PM-virtual 0 = PB page 0xff) was never written by the
+  geometry job (terminate-only VDM stream). Filling it shows the word types:
+  type 0 = primitive-block pointer, VA = word << 2 in PM context 5 (fill
+  0x00010000 -> fault VA 0x40000); 0x40000000 -> read 0x1fc1bfc40; zero ->
+  read 0x1fc180000 (after a mapped read at 0); **0x80000000 / 0xc0000000 =
+  terminate**: no fault, command consumed.
+- With a terminated control stream the 3D pipeline goes busy:
+  **0x15030 = 0x1fb** (the firmware waits for 0x800001ff; bits 31 and 2 busy)
+  and **0x16058 = 2**. The background/EOT programs are never fetched (data
+  words tagged to unmapped VAs: no fault), and no register tag faults. The
+  stall sits after the ISP, around the 0x16040 unit (r64[16] = desc+0x810 =
+  GPU VA of the object passed to kext 0x18f8: vtable +0x98/+0xa0/+0xa8 give
+  VA/size/CPU pointer, +0x80 a submission counter, +0xc0[+0x2c] -> desc+0x808).
