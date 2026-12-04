@@ -310,3 +310,57 @@ no fault, no firmware crash (gpu-probes/ta4). What it took, on top of step 2:
   as Rogue does) or be released (fragment job, type-6) before its VM goes.
 - Next: a fragment job that consumes this geometry output (Start3D with
   the region headers / PM state, type-6 release), keeping one VM for both.
+
+### Phase 2.2 step 3: fragment job on the geometry output (2026-12-04 night, frag1..3)
+
+**3D command fill** found in the kext (0x409xx..0x40c34; the variant at
+0x40c38.. writes the same fields 0x50 lower, another command layout).
+x1 = command, x2 = kext 3D descriptor:
+
+| Slot | RGX | Value |
+|---|---|---|
+| r64[0] (+0x68) | 0x10008 | tile/samples: 0x1000/0x2000 (desc+0x41c tile w == 32), 0x4000/0x8000 (+0x420 tile h == 32), \| 1/2/3 for 2/4/8 samples (+0x7c0) |
+| r64[1..2] | 0x15368, 0x15370 | desc +0x580 (16 bytes) |
+| r64[3] | 0x10018 | desc +0x7b0 |
+| r64[4..5] | 0x15108, 0x15100 | desc +0x430, +0x428, each & ~3 |
+| r64[6] | 0x15110 | 0 |
+| r64[7..8] | 0x15020, 0x15048 | desc +0x6c0, +0x6d0 |
+| r64[9] | 0x15320 | desc +0x5d8 |
+| r64[10] | 0x15310 | desc +0x438 & ~0xf |
+| r64[11] | 0x15318 | desc +0x5c0 |
+| r64[12..13] | 0x15328, 0x15330 | desc +0x5e0 (16 bytes) |
+| r64[14..15] | 0x15338, 0x15340 | desc +0x5f8 (16 bytes) |
+| r64[16] | 0x16040 | desc +0x810 |
+| r64[17] | 0x16048 | desc +0x7b8 >> 2 (30 bits) |
+| r64[18] | 0x10038 | 0x100/0x200 (byte +0x850), \| byte +0x78d << 16, \| 0x40/0x80 (byte +0x851) |
+| units (+0x100) | 0x11890 | desc +0x720 + i * [+0x72c] \| [+0x730] << 1 \| 1 |
+| r32[0..1] (+0x3b0) | 0x15378, 0x15380 | low words of desc +0x6d8, +0x6e0 |
+| r32[2..5] | 0x15120..0x15138 | desc +0x7d0 (16 bytes) |
+| r32[6..7] | 0x15140, 0x15148 | desc +0x7e0 |
+| r32[8] | 0x16038 | desc +0x7c8 |
+| r32[9] | 0x11f70 | desc +0x6b8 |
+| r32[10..11] | 0x15300, 0x15308 | desc +0x710 |
+| r32[12..13] | 0x15358, 0x14658 | constant 0x1f, 0 (kext __TEXT+0x878; 0x15358 resets to 0x1f, = A10 0x6d0) |
+| r32[14] | 0x14610 | 0 |
+
+**3D dispatch** (fw 0xc622): with nothing linked to the fragment command, it
+clears the PM slot's +0xb8/+0xc0 and the job runs. A linked type-6 object
+`{6, GPU MMU context, value for fl+8, arg, load flag, free list}` (+0x10 != 0:
+load the free list into the PM, fw 0x17be0; else fw 0x17890 with +0xc).
+
+**Result**: the fragment command pointed at the geometry job's PM slot and
+free list (cmd +0x20/+0x24, Start3D +0x0c, Finalize3D +0x10) **starts**: the
+PM's 3D side is loaded consistently (0x14448/4c = the macrotile list,
+0x144d8/dc = the stack, 0x144e4/e8 = top 0xfa, 0x144f8 = the +0x58 buffer,
+0x14560 = 0xd as 0x14530 for TA), Start3D writes its registers and kicks.
+It never signals the end of the render (2 s): stamps stay 0, no MMU fault,
+no firmware crash, and compute jobs afterwards are fine. Same with all
+registers 0, with tiles/macrotile size/region headers, and with 0x15358 =
+0x1f. **The write-back fault of ta4 is gone** (the 3D side holds the pages).
+
+Likely missing: the background and end-of-tile programs (the A10 needed
+both, PDS_BGRND / EVENT_PIXEL_PDS); with 0 the USC is pointed at the code
+heap's offset 0. Candidates: r64[12..15] (desc +0x5e0..+0x600, the A10's
+background/EOT descriptor shape). Next (offline): how AGXMetalA11 fills the
+descriptor fields +0x5c0..+0x600 (background / end-of-tile program words)
+and a minimal G10P end-of-tile program.

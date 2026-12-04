@@ -27,7 +27,13 @@ module's 1 MiB parameter buffer (debugfs apple_g10p_pb).
 Each buffer has its own offset, so a GPU fault's address names the field.
 Reads back the job's result from dmesg (the driver logs it).
 
-    g10p-ta.py [--zero-units] [--no-fl] [--bare-stream] [--ctx-bufs] [--dump]
+    g10p-ta.py [--zero-units] [--no-fl] [--bare-stream] [--ctx-bufs]
+               [--frag | --frag-regs] [--dump]
+
+--frag adds a fragment job on the same PM slot and free list, all its
+registers 0 (as the step-1 fragment job); --frag-regs gives it 32x32 tiles
+(0x10008), the macrotile size (0x15378) and the region headers (0x15310,
+kext descriptor +0x438 & ~0xf).
 """
 import argparse, importlib.util, os, struct, sys
 
@@ -65,6 +71,8 @@ def main():
     ap.add_argument('--no-fl', action='store_true', help='no free list (as step 2 round 1)')
     ap.add_argument('--bare-stream', action='store_true', help='stream = STREAM_TERMINATE only')
     ap.add_argument('--ctx-bufs', action='store_true', help='regs64[6]/[7] -> zeroed buffers')
+    ap.add_argument('--frag', action='store_true', help='then a fragment job, registers 0')
+    ap.add_argument('--frag-regs', action='store_true', help='then a fragment job with tile/region regs')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
 
@@ -111,10 +119,18 @@ def main():
               base + CSTACK, base + STREAM]
     units = [0, 0, 0] if a.zero_units else \
         [(base + UNITS + i * UNIT_STRIDE) | UNIT_SIZE << 1 | 1 for i in range(3)]
-    rec = struct.pack('<II8I11Q3Q3QQIIQQ', 0x314a4154, 0, *regs32, *regs64, *units,
+    f32, f64 = [0] * 15, [0] * 19
+    if a.frag_regs:
+        f32[0] = 0x00040004          # 0x15378 ISP_MTILE_SIZE (A10 value)
+        f32[12] = 0x1f               # 0x15358: kext constant (__TEXT+0x878), reset value, A10 0x6d0
+        f64[0] = 0x2000 | 0x8000     # 0x10008: 32x32 tiles, one sample
+        f64[10] = base + RGN         # 0x15310: region headers
+    flags = 1 if (a.frag or a.frag_regs) else 0
+    rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154, flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,
-                      base + STACK if pages else 0, pages, 0, base + FL38, base + FL58)
-    assert len(rec) == 208
+                      base + STACK if pages else 0, pages, 0, base + FL38, base + FL58,
+                      *f32, 0, *f64, 0, 0, 0)
+    assert len(rec) == 448
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
     fd = os.open(f, os.O_WRONLY)
     try:

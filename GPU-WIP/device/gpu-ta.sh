@@ -11,7 +11,7 @@ echo "== compute before (battery $t)"
 timeout -k 5 60 python3 $T/g10p-ringwrap.py -j 32 | tail -1
 echo "== geometry job"
 timeout -k 5 30 python3 $T/g10p-ta.py --dump $TA_ARGS; echo "ta exit $?"
-dmesg | sed -n "/$mk/,\$p" | grep -E "g10p render: ta/5|g10p render: record|g10p render: RGX" | tail -52
+dmesg | sed -n "/$mk/,\$p" | grep -E "g10p render: ta/5|g10p render: fragment|g10p render: record|g10p render: RGX" | tail -54
 echo "== compute after"
 timeout -k 5 60 python3 $T/g10p-ringwrap.py -j 32 | tail -1
 dmesg | sed -n "/$mk/,\$p" | grep -v "gfxkf\|g10p render: event" | grep -iE 'powervr|fault|oops|BUG:|SError' | tail -8
