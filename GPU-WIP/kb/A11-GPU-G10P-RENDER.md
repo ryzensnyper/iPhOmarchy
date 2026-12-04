@@ -579,3 +579,34 @@ Probe shaders launched by the background and end-of-tile ESLs
   setting 0x10 or 0x80 on tiles 0/1/16 makes the fragment job time out
   (no fault, recovered).
 - Next: real primitives so tiles are non-empty (VDM stream + vertex shader).
+
+## Toward real primitives: the G10 VDM stream is Rogue's (2026-12-05)
+
+Mesa's public Rogue csbgen XML (rogue_vdm.xml / rogue_ppp.xml, MIT) matches
+AGXMetalA11's VDMEncoderGen2 exactly in the block layout:
+
+- Header bits 31:29 = block type: 0 PPP_STATE_UPDATE, 1 PDS_STATE_UPDATE,
+  2 VDM_STATE_UPDATE, 3 INDEX_LIST, 4 STREAM_LINK, 5 STREAM_RETURN,
+  6 STREAM_TERMINATE (0xc0000000, already used).
+- **Draw** (SampledRenderContext::drawPrimitives 0x209e60be4): 5 words
+  `{0x6e44xx00 | topology << 8, count, instances - 1, first vertex, split}`
+  = INDEX_LIST0 with count/instance/offset/split present, index_size 2;
+  topology per PrimitiveTypeToVDMCTRLTypeNonIndexedDraw (0x209ec50a0):
+  point 0, line 1, line strip 3, **triangle 6**, triangle strip 9; split
+  table 0x209ec50c8: point 0x200, line 0x100, strip 0x1ff, **triangle 0xaa**,
+  tri strip 0x1fe. Indexed: 0x7e42xxxx (+ index address words).
+- **VDM state** (VsStateToken ctor 0x209d616f8): header 0x48000000 |
+  cam_size << 7 (cam size from the VS output count: <9 -> 0x80, <0x19 ->
+  0x30/0x40, ...) | (0x8040 unless arg3) | flatshade << 1, i.e.
+  VDM_STATE0 with vs_data_addr_present. The PDS data/code words are replaced
+  by ESL config words; tokens precomputed in VertexProgramVariantESLState
+  +0x56c (16 bytes each). Not yet traced: how the ESL address lands.
+- **PPP state** (encodeAndEmitRenderState 0x209d453fc, cursor ctx+0x28):
+  each state block is copied to a data buffer and referenced by a 2-word
+  PPP_STATE_UPDATE `{word_count << 8 | addr >> 32, addr}`; block sizes seen
+  5, 2, 6, 9, 3, 2 words. One 3-word block defaults to
+  `{flags | 0x10000, 0x1e3ce508, 0x4a0 bits}` (pipeline +0x1c8..0x1d0;
+  0x1e3ce508 is already TA regs64[1]).
+- Plan: VDM stream = PPP state blocks (header + ISP ctl/A/B, viewport,
+  output selects, varyings, fragment program), VDM state (vertex ESL),
+  INDEX_LIST draw of 3 vertices, terminate.
