@@ -194,3 +194,39 @@ only): debugfs `apple_g10p_render` takes `3d`, `ta`, `ts` (StartTA + End),
   geometry job a GPU-mapped stack. That needs a VM: drive the harness from
   a userspace script that holds a VM (one compute job switches to it) and
   passes the stack's VA to debugfs.
+
+### Update: geometry completes too (rounds 5-9, 2026-12-04 late)
+
+- **The geometry fault was the hardware running our zeroed job.** Tagging
+  regs64 with unmapped addresses (0x70000000 + i * 0x1000000) moved the fault
+  to 0x7a000000: regs64[10] (cmd+0x80, RGX 0x14c20) is what the VDM reads
+  first, so it is the **control-stream base**, and StartTA took its normal
+  path (programming + kick RGX 0x14cc8 <- 1, the only writer of that
+  register).
+- **PM slot +0xb8 is firmware-managed, not a host skip flag.** After a
+  geometry job our +0xb8 = 1 reads back 0: the firmware clears it before
+  StartTA reads it. It sets it itself when the job is cancelled
+  (op+0x2c, fw 0x1014e), and then skips.
+- **Cancelled geometry job completes** (`tc`: context cancel word 0):
+  StartTA / wait 0x801 / FinalizeTA / End; both stamps = seq, ring consumer
+  advances, no fault, compute fine after. So the G10P geometry queue,
+  command, descriptor (+0x548), StartTA/FinalizeTA layouts and stamps all
+  work. The fragment job completes as well (slot +0xb8 stays 1 there).
+- Per-engine table at fw 0x2f870, 16-byte rows {dispatch, retire, ?, 0}:
+  TA {0xc207, 0x28fd, 0x73e3}, 3D {0xc623, 0x3021, 0x7a9d}, then 0xc73f,
+  0xc743, 0xc83d rows. The 3D dispatch (0xc622) clears the 3D slot's +0xb8
+  and +0xc0 unless its job links a type-6 object.
+- Free list (fw 0x17be0 loads it into the PM, RGX 0x144a0..0x144c4 for one
+  slot, 0x144d0..0x144f4 for the other; reached from command type 5 and the
+  event handler, not from the plain TA dispatch): +0x1c u64 stack base
+  (low 4 bits cleared) -> 0x144a8/ac, +0x24 size, +0x28 -> 0x144b0, +0x2c
+  count, +0x30 grow consumer (== *(+0x40)+4: nothing to grow, early exit),
+  +0x38 u64 buffer of +0x2c << 5 bytes, +0x40 PM state pointer, +0x44 ->
+  0x144b4, +0x54 grow block size (0x20000), +0x58 u64 -> 0x144c0/c4. The
+  A10 layout shifted by 4 bytes.
+- Next (step 2): a real geometry job needs GPU memory in a VM: control
+  stream (regs64[10]), PM slot buffers (+0xa0 mlist, +0xa8 mtile array,
+  +0xb0 vheap), free list stack, tile/region buffers. Drive the harness
+  from a userspace script that holds a VM (one compute job switches to it)
+  and passes buffer VAs through debugfs; start with a minimal VDM control
+  stream that only terminates.
