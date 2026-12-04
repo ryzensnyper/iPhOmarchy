@@ -1,10 +1,87 @@
 # A11 (G10P) GPU — where we are and what's next
 
-*Updated 2026-12-01.* This is the file to read first when resuming. For how
-to run the tests, see [RUNBOOK.md](RUNBOOK.md). The compute-dispatch reverse
-engineering is in [probe/G10P-CDM-RECORD.md](probe/G10P-CDM-RECORD.md); the
-older firmware and kext evidence is in
-[probe/PMP-PROTOCOL-RECONCILED.md](probe/PMP-PROTOCOL-RECONCILED.md).
+*Updated 2026-12-04.* Read this first when resuming. How to run tests:
+[RUNBOOK.md](RUNBOOK.md). ISA: [kb/A11-GPU-G10P-ISA.md](kb/A11-GPU-G10P-ISA.md)
+(Addenda 13–20 = the device probes). The 2026-12-01 status is kept below as
+history.
+
+## Where we are (2026-12-04)
+
+**Compute works upstream.** OrchardLinux/linux#119 (driver) and
+OrchardLinux/orchard#511 (firmware from each board's IPSW, device data,
+kernel lock) are merged. Userspace compute jobs run through the stock
+powervr uAPI with correct results on the D21.
+
+| area | state |
+|---|---|
+| Firmware boot, power, runtime PM | works, merged (#119) |
+| Firmware delivery | Orchard recipe from the IPSW, all six A11 boards (#511) |
+| Compute jobs (powervr uAPI) | works, merged; results checked |
+| More than 256 jobs | **fixed 12-04**: the event ring was never acknowledged; job 257 hung. linux#143 open (600 and 5000 jobs pass) |
+| ISA | lengths and operand fields from Apple's encoder tables; 65.7 % of corpus units device-named (ALU, compare/select, exec mask, fp16, conversions, transcendentals); loads/stores/moves known |
+| ISA not yet named | uniform moves, memory ops at other widths, texture/sample, interpolation, a1033 family |
+| Geometry / fragment jobs | **not in the driver** (refused with -EOPNOTSUPP; the inherited A10-style writers were removed in the #119 merge) |
+| Userspace (Mesa) | not started |
+| Other A11 boards (D20, D201, D211, D22, D221) | compute not run yet (needs testers) |
+
+## Plan to finish the bring-up
+
+The goal is `gpu_desktop = working` on the A11: labwc rendering through the
+GPU, as the A8/A9/A10 boards do (there via Mesa's PowerVR Vulkan driver and
+Zink). The A11's shader core is not Rogue: it is Apple's own ISA, an earlier
+relative of the one Mesa's Asahi compiler targets. So the A10's userspace
+path cannot be reused for shaders.
+
+### Phase 1: make compute solid (kernel; small; one boot per batch)
+
+1. Get linux#143 merged; boot a kernel built from `main` + #143 once and run
+   the ring test (`device/gpu-ringwrap.sh 5000`) and the clean compute set
+   (`device/gpu-clean.sh`).
+2. MMU-fault reporting for T8015 (the RGX `+0x17040`/`+0x11108` registers
+   and the firmware's fault record are known), so faults stop looking like
+   timeouts. Needed before any render work.
+3. Behaviour checks: two processes / two VMs at once, suspend and resume
+   with the module loaded, the firmware's idle restarts, higher perf states
+   (step up from `apple_perf_state=1` with temperature limits).
+4. Upstream follow-ups from the #119 merge: the dt-binding for
+   `apple,t8015-gpu` (and `apple,t8010-gpu`); sharing the window/Fender/
+   RTKit boot code with `pvr_apple_t8010.c`.
+5. Ask owners of the other five A11 boards to run the firmware and one
+   compute job, and record it in their `device.toml`.
+
+### Phase 2: render jobs in the kernel (the big kernel piece)
+
+1. Read the G10P geometry (TA) and fragment (3D) commands from the AGXG10P
+   kext and the firmware, as was done for compute: command type, the
+   microsequence, the register blocks, PM / free-list setup, the
+   retirement stamp. Start from the removed writers in the pre-merge
+   series (`gpu/t8015-g10p-v3`) and the A10's working ones.
+2. A DEBUG harness, as for compute: first a fragment-only job that clears
+   a render target to one colour, then a geometry + fragment job drawing
+   one triangle with hand-assembled shaders (`g10p_asm` + the Apple
+   tables).
+3. Define the job interface for userspace (what the powervr geometry and
+   fragment job structures carry on G10P), written up like
+   `docs/bring-up/gpu/a9-g5p.md` "The job interface for userspace".
+
+### Phase 3: userspace (the biggest piece)
+
+1. Finish the ISA parts a compiler needs: uniforms (harness fills them),
+   memory ops at all widths, texture sample, varyings/interpolation.
+2. A Mesa G10P compiler backend: NIR to G10P, most likely by adapting
+   Mesa's Asahi (AGX) compiler, whose ISA is a later revision of this one,
+   with the encodings from Apple's tables. First milestone: a NIR compute
+   shader compiled by Mesa runs through the uAPI.
+3. A Vulkan driver on the powervr uAPI for the A11 (fixed-function state,
+   descriptors, render passes for G10P), then Zink for GL, then labwc:
+   `gpu_desktop = working`.
+
+Phase 3 is several times the work of Phases 1 and 2 together and is where
+help from Mesa/Asahi people would matter most.
+
+---
+
+# History: status as of 2026-12-01
 
 ## Where we are
 
