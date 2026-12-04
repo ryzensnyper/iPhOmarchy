@@ -34,6 +34,16 @@ path cannot be reused for shaders.
 
 ### Phase 1: make compute solid (kernel; small; one boot per batch)
 
+**Progress 2026-12-04:** 1.1 done (main 56c992e9 + #148 booted: 600 jobs,
+fault test, phase13 all OK). 1.2 merged (linux#146; restart-race follow-up
+linux#148 open). 1.3 done (idle restarts x10, perf state 2, two processes,
+31 s s2idle + button wake with a context held: `device/gpu-phase13.sh`,
+`device/gpu-suspend.sh`). 1.4: binding `apple,t8010-gpu.yaml` (both chips)
+written and validated locally (branch dt-bindings-a10-a11-gpu, not pushed);
+code sharing with t8010 (~150 duplicated lines: RTKit shmem ops, window,
+boot/start/stop/idle/restore/kick) not started: it rewrites the A10 path,
+which we cannot test.
+
 1. Get linux#143 merged; boot a kernel built from `main` + #143 once and run
    the ring test (`device/gpu-ringwrap.sh 5000`) and the clean compute set
    (`device/gpu-clean.sh`).
