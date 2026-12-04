@@ -7,8 +7,11 @@ import re, sys
 dis, start, end = sys.argv[1], int(sys.argv[2], 16), int(sys.argv[3], 16)
 RGXG = 0x8e128          # firmware global holding the RGX mapping
 OPPTR = sys.argv[4] if len(sys.argv) > 4 else 'r4'   # reg = SKU op + 4 at entry
+PNAME = sys.argv[5] if len(sys.argv) > 5 else 'op'
+import os
+READS = os.environ.get('RGXREADS') == '1'   # also report loads from RGX space
 rx = re.compile(r'^\s*([0-9a-f]+):\s+(?:[0-9a-f]{4}\s?){1,2}\s+(\S+)\s+(.*?)(?:\s+@.*)?$')
-R = {OPPTR: ('ptr', 'op', 0)}
+R = {OPPTR: ('ptr', PNAME, 0)}
 out = []
 def num(s): return int(s.lstrip('#'), 0)
 def get(r): return R.get(r)
@@ -59,6 +62,8 @@ for l in open(dis):
             mm = re.match(r'\[(\w+)(?:, #(-?0x[0-9a-f]+|-?\d+))?\](!?)', ops[1])
             if mm:
                 b = get(mm.group(1)); k = int(mm.group(2), 0) if mm.group(2) else 0
+                if READS and b and b[0] == 'rgx':
+                    out.append((a, b[1] + k, 'READ'))
                 if b and b[0] == 'c' and b[1] + k == RGXG: R[ops[0]] = ('rgx', 0)
                 elif b and b[0] == 'ptr': R[ops[0]] = ('ptr', '%s[%#x]' % (b[1], b[2] + k), 0)
                 else: R[ops[0]] = None

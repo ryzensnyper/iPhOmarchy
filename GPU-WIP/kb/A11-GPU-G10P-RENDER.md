@@ -230,3 +230,46 @@ only): debugfs `apple_g10p_render` takes `3d`, `ta`, `ts` (StartTA + End),
   from a userspace script that holds a VM (one compute job switches to it)
   and passes buffer VAs through debugfs; start with a minimal VDM control
   stream that only terminates.
+
+## Phase 2.2 step 2: first real geometry job (2026-12-04 night)
+
+`device/g10p-ta.py` + `device/gpu-ta.sh`, DEBUG kernel `debugfs
+apple_g10p_render` binary record "TAJ1" (176 bytes: regs32[8], regs64[11],
+units[3], mlist/mtile/vheap). The script holds a VM, runs one checked compute
+job (switches the GPU to the VM), maps 1 MiB at general heap +0x100000 and
+points the job's buffers into it (stream +0, mlist +0x10000, mtile +0x20000,
+vheap +0x30000, units +0x40000 stride 0x8000, regions +0x70000, tails
++0x78000). Control stream = one word 0xc0000000 (VDM stream terminate, block
+type 6 << 29). regs32 = 0x20000, 0x88, 2, 0...; regs64 = 0, 0x1e3ce508
+1e3ce508, regions, tails, 0, 0, 0, 0, 1, 0, stream. Logs: gpu-probes/ta1,
+ta2(-dmesg).
+
+- **The geometry hardware runs on our buffers: no fault, and the PM writes
+  the macrotile array** (mtile = {i, 0x08001700} per entry, i = 0..), so
+  StartTA's PM commands (0x14470, 0x14430, 0x145e0) work on our memory.
+- **The job does not finish**: the firmware consumes it (ring consumer 1),
+  no stamps after 2 s, no fault, no crash; compute fine after, clean rmmod.
+- Status before/after (registers the firmware itself reads; list in the
+  DEBUG driver, from `RGXREADS=1 tools/g10p_regmap.py`): only 0x14c30/34
+  (regs64[9]) and 0x14c38 (regs64[8]) took the job's values and **0x14c60
+  went 0x1 -> 0x11** (bits 4-7 are copied to 0x14800 by the context-store
+  routine at fw 0x10fa8). Event status 0x10bf0/0x10bf4 stays 0, and **all PM
+  free-list registers (0x144a8..0x144f8) are 0**: the PM has no free list.
+- Likely: even an empty stream makes the TA ask the PM for pages; with no
+  free list loaded it stalls (and any grow finds nothing pending).
+- **How a free list reaches the PM** (open): only fw 0x17be0 writes the
+  free-list registers; the TA dispatch (0xc206) calls it for a *linked*
+  object of type 5 (`[obj] = 5`, obj+4 MMU context?, obj+8 -> fl+8, obj+0xc
+  free list). The scheduler calls dispatch(r0, cmd = pool entry+8 & ~0x1f,
+  linked = pool entry+0xc, entry) at fw 0x12b2c. Pool entries (44 bytes) are
+  filled at fw 0x12582 (+0 = 0, +8 = cmd | flags, +0x10, +0x18..+0x28 = 0);
+  +0xc is set at fw 0x14fb8 to the scheduling object being processed (r8:
+  +4 -> word compared with +8, +0xc slot byte, 0x80 = none, +0x10 token,
+  +0x18). The 3D dispatch takes a linked type-6 object (free list at +0x14;
+  "release"). The kext's side: AGXParameterManagement::prepareAndRetain
+  (kext ~0x4f4a4) retains five buffers per TA command (descriptor
+  +0x9f8..+0xa18) and tracks producer/consumer at *(+0xa0)+4/+8, the pair
+  the firmware compares at fl+0x40.
+- Next: find how the kext submits the type-5 object (probably its own
+  entry on the geometry queue that the scheduler links to the next TA
+  command), then give the free list a mapped stack of PM pages.
