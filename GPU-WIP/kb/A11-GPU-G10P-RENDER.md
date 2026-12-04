@@ -364,3 +364,39 @@ heap's offset 0. Candidates: r64[12..15] (desc +0x5e0..+0x600, the A10's
 background/EOT descriptor shape). Next (offline): how AGXMetalA11 fills the
 descriptor fields +0x5c0..+0x600 (background / end-of-tile program words)
 and a minimal G10P end-of-tile program.
+
+### Step 3, second session: where the fragment job stalls (2026-12-04, frag4..frag11)
+
+- **The stall needs the geometry job's PM slot** (frag5): own slot + own
+  free list -> completes (stamps 1); own slot + geometry free list ->
+  completes; geometry slot + own free list -> stalls. The 3D side consumes
+  the geometry output (macrotile list/array) and never finishes.
+- **Background/end-of-tile programs** (AGXMetalA11): the background pair is
+  `{variant+0x780 & 0x7fff | pass bits << 15, ESL address & ~0x3f |
+  variant+0x788 & 0x3f}` (calculateBackgroundObjectBits 0x209e44e34;
+  endRenderPassCommon stores it at render command +0x4e8/+0x4f0, a second
+  pair at +0x270/+0x278). The variant ctor (0x209e081a8) uses the compute
+  header formula with 2 instead of 3 for few temps: trivial program =
+  `{2, esl | 4}`. Apple's own `59__agc.eot` and `89__agc.background`
+  (local corpus) are one `0x0108` each: a stop-only shader is a valid G10P
+  end-of-tile program. Stop-only ESL, and ESL = LoadShader(stop shader) +
+  stop, in r64[12..15]: no change (frag4, frag7).
+- **Tag sweep** (frag8..11): unknown fragment regs64 set to unmapped tags
+  `0x7i000000`. Only **r64[16] (0x16040, desc+0x810)** is read (read fault
+  VA 0x80000000, requester 0x4, before the ring consumer moves). desc+0x810
+  is a resource's GPU VA (kext 0x1990, vtable +0x98). With a zeroed buffer
+  there, nothing else faults: r64[1..9], [10] (region headers), [11..15]
+  (program candidates), [17], [18] are never read; a buffer filled with
+  pointer tags is not followed. The per-unit words (cmd+0x100) are not
+  touched either.
+- So the 3D side stalls **inside the PM/ISP macrotile walk, before any
+  per-tile work** (no region header read, no program fetch). Suspects: the
+  macrotile/ISP configuration (0x15378 = A10's 0x00040004, 0x10008 tile
+  mode, 0x15380, the 32-bit block r32[2..11]), the PM slot's VHEAP table
+  (+0xb0, zeroed), or a PM 3D state the geometry side leaves (FinalizeTA).
+- Kext render-target copy (0x5f5d0, kext object <- render target RT):
+  desc +0x7b0 = RT+0xb0, +0x7b8 = RT+0x20, +0x7c0/+0x7c8 = RT+0xb8/+0xbc,
+  +0x7d0..+0x7e4 (r32[2..7], 0x15120..0x15148) = RT+0xc0..+0xd4 (six
+  words, the A10's six line-rasterisation floats' spot), geometry side
+  +0xd80..+0xda0 = RT+0xf0..+0x110 (TE values). The 3D block +0x428..+0x778
+  (0x350 bytes, macrotile size at +0x6d8) is filled elsewhere: open.

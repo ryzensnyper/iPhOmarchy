@@ -33,7 +33,11 @@ Reads back the job's result from dmesg (the driver logs it).
 --frag adds a fragment job on the same PM slot and free list, all its
 registers 0 (as the step-1 fragment job); --frag-regs gives it 32x32 tiles
 (0x10008), the macrotile size (0x15378) and the region headers (0x15310,
-kext descriptor +0x438 & ~0xf).
+kext descriptor +0x438 & ~0xf). --bg-eot (with --frag-regs) also points the
+background (r64[12]/[13] = 0x15328/0x15330) and end-of-tile (r64[14]/[15] =
+0x15338/0x15340) programs at a stop-only ESL program (0x0108) at code +0x2000:
+header 2, data = ESL address | 4 (AGXMetalA11 BackgroundObjectProgramVariant
+ctor 0x209e081a8..: the compute formula with 2 for few temps).
 """
 import argparse, importlib.util, os, struct, sys
 
@@ -73,6 +77,16 @@ def main():
     ap.add_argument('--ctx-bufs', action='store_true', help='regs64[6]/[7] -> zeroed buffers')
     ap.add_argument('--frag', action='store_true', help='then a fragment job, registers 0')
     ap.add_argument('--frag-regs', action='store_true', help='then a fragment job with tile/region regs')
+    ap.add_argument('--own-slot', action='store_true', help='fragment job keeps its own PM slot')
+    ap.add_argument('--own-fl', action='store_true', help='fragment job keeps its own free list')
+    ap.add_argument('--frag-units', action='store_true', help='fragment per-unit buffers at +0xa0000')
+    ap.add_argument('--bg-eot', action='store_true', help='with --frag-regs: stop-only bg/EOT programs')
+    ap.add_argument('--bg-eot-ls', action='store_true', help='ESL launches a stop shader (LoadShader + stop)')
+    ap.add_argument('--frag-tags', action='store_true', help='unknown fragment regs64 = unmapped tags 0x7i000000')
+    ap.add_argument('--frag-bufs', default='', help='comma list of regs64 slots given zeroed 16 KiB buffers at +0xc0000')
+    ap.add_argument('--tag-rgn', action='store_true', help='with --frag-tags: tag r64[10] too')
+    ap.add_argument('--fbuf-pattern', action='store_true', help='fill the first --frag-bufs buffer with u64 tags 0x60000000+offset')
+    ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
 
@@ -125,11 +139,40 @@ def main():
         f32[12] = 0x1f               # 0x15358: kext constant (__TEXT+0x878), reset value, A10 0x6d0
         f64[0] = 0x2000 | 0x8000     # 0x10008: 32x32 tiles, one sample
         f64[10] = base + RGN         # 0x15310: region headers
+        if a.bg_eot:
+            ESL = 0x2000
+            if a.bg_eot_ls:
+                # Apple's 59__agc.eot / 89__agc.background are one 0x0108 each:
+                # the ESL launches that shader (LoadShader as compute's: 0xf,
+                # one 16-register chunk, no imageblock) and stops
+                sh = usc + ESL + 0x40
+                code.map[ESL + 0x40:ESL + 0x42] = struct.pack('<H', 0x0108)
+                ls = 0x1001f | ((sh & 0xffffffff) >> 6) << 38
+                code.map[ESL:ESL + 10] = struct.pack('<QH', ls, 0x0108)
+            else:
+                code.map[ESL:ESL + 2] = struct.pack('<H', 0x0108)   # stop
+            prog = [2, ((usc + ESL) & 0xffffffff) | 4]
+            f64[12:14] = prog            # background: 0x15328 header, 0x15330 data
+            if not a.bg_only:
+                f64[14:16] = prog        # end of tile: 0x15338, 0x15340
+            print('bg/eot programs: %s' % ' '.join('%#x' % x for x in f64[12:16]), flush=True)
+    if a.frag_tags:
+        for i in range(19):
+            if i not in ((0,) if a.tag_rgn else (0, 10)) and not (a.bg_eot and 12 <= i < 16):
+                f64[i] = 0x70000000 + i * 0x1000000
+    for k, i in enumerate(int(x) for x in a.frag_bufs.split(',') if x):
+        f64[i] = base + 0xc0000 + k * 0x4000
+        print('fragment r64[%d] -> buffer %#x' % (i, f64[i]), flush=True)
+        if k == 0 and a.fbuf_pattern:
+            struct.pack_into('<2048Q', buf.map, 0xc0000, *[0x60000000 + 8 * j for j in range(2048)])
     flags = 1 if (a.frag or a.frag_regs) else 0
+    funits = [(base + 0xa0000 + i * UNIT_STRIDE) | UNIT_SIZE << 1 | 1 for i in range(3)] \
+        if a.frag_units else [0, 0, 0]
+    flags |= (2 if a.own_slot else 0) | (4 if a.own_fl else 0)
     rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154, flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,
                       base + STACK if pages else 0, pages, 0, base + FL38, base + FL58,
-                      *f32, 0, *f64, 0, 0, 0)
+                      *f32, 0, *f64, *funits)
     assert len(rec) == 448
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
     fd = os.open(f, os.O_WRONLY)
@@ -145,7 +188,8 @@ def main():
     if a.dump:
         for name, off in (('stream', STREAM), ('mlist', MLIST), ('mtile', MTILE), ('vheap', VHEAP),
                           ('unit0', UNITS), ('regions', RGN), ('tails', TAIL),
-                          ('stack', STACK), ('fl38', FL38), ('fl58', FL58), ('cstack', CSTACK)):
+                          ('stack', STACK), ('fl38', FL38), ('fl58', FL58), ('cstack', CSTACK),
+                          ('fbuf0', 0xc0000), ('fbuf1', 0xc4000), ('fbuf2', 0xc8000)):
             w = struct.unpack_from('<8I', buf.map, off)
             print('  %-8s %s' % (name, ' '.join('%08x' % x for x in w)))
         nz = [i for i in range(0, BO_SIZE, 0x1000) if any(buf.map[i:i + 0x1000])]
