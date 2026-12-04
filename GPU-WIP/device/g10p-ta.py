@@ -115,6 +115,9 @@ def main():
     ap.add_argument('--sr-fixed', action='store_true', help='with --sr-sweep: store each sr value at index 0 (no indexing)')
     ap.add_argument('--split', default=None, help='TA alone, then set 40-bit region headers (e.g. "0=0xb0,1=0x30" or "" for none), then a fragment-only submit (flags|2048)')
     ap.add_argument('--pairs-sr', default='', help='program pairs (hdr,data f64 idx) given sr-probe shaders, e.g. 4:5,12:13,14:15; area buf+0xd0000+k*0x2000')
+    ap.add_argument('--draw', type=int, default=0, help='insert a non-indexed triangle-list draw of N vertices (VDM INDEX_LIST, no vertex state) before the terminate')
+    ap.add_argument('--vs0', type=int, default=0, help='ESL at code+0 (after the control job): 1 = stop, 2 = LoadShader of an sr-probe store kernel (buf+0xd8000/0xdc000)')
+    ap.add_argument('--vs-pos', default='', help='with --vs0 3: vertex x,y per vertex as floats, e.g. "0,0;60,0;0,60" (z 0, w 1)')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -147,7 +150,12 @@ def main():
         struct.pack_into('<I', buf.map, STREAM, TERMINATE)
     else:
         st = base + STREAM + 0x100
-        struct.pack_into('<3I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff, TERMINATE)
+        if a.draw:
+            struct.pack_into('<8I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff,
+                             0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE)
+            print('VDM stream: PPP state, draw %d vertices, terminate' % a.draw, flush=True)
+        else:
+            struct.pack_into('<3I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff, TERMINATE)
         struct.pack_into('<3I', buf.map, STREAM + 0x100, 0x02000000, 0x00040001, 0)
     pages, pb = 0, 0
     if not a.no_fl:
@@ -287,6 +295,41 @@ def main():
         code.map[E:E + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[area:area + 0x2000] = b'\xef\xbe\xad\xde' * (0x2000 // 4)
         f64[hi], f64[di] = 2, ((usc + E) & 0xffffffff) | 4 * chunks
+    if a.vs0 == 1:
+        code.map[0:2] = struct.pack('<H', 0x0108)
+    elif a.vs0 == 3:
+        # x/y/z tables indexed by sr80; outputs as passthrough_vertex: slot3 = r3 (w),
+        # slot0 = r2, slot1 = r1, slot2 = r0 (last)
+        pos = [tuple(float(c) for c in v.split(',')) for v in (a.vs_pos or '0,0;60,0;0,60').split(';')]
+        T = 0xe0000
+        buf.map[T:T + 0x3000] = bytes(0x3000)
+        for i, (x, y) in enumerate(pos):
+            struct.pack_into('<f', buf.map, T + 4 * i, x)
+            struct.pack_into('<f', buf.map, T + 0x1000 + 4 * i, y)
+        buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
+        k = A.get_sr(6, 80) + A.wait(4)
+        k += A.addr(4, base + 0xd8000) + A.wait(2) + A.store32(6, 4, 6) + A.wait(2)
+        k += A.addr(4, base + T) + A.wait(2) + A.load32(2, 4, 6) + A.wait(8)
+        k += A.addr(4, base + T + 0x1000) + A.wait(2) + A.load32(1, 4, 6) + A.wait(8)
+        k += A.addr(4, base + T + 0x2000) + A.wait(2) + A.load32(0, 4, 6) + A.wait(8)
+        k += A.mov(3, 0x3f800000) + A.wait(4)
+        k += struct.pack('<9H', 0x1901, 0x8043, 0x1101, 0x8040, 0x0901, 0x8041, 0x0181, 0x8042, 0x0108)
+        code.map[0x1000:0x1000 + len(k)] = k
+        ls = 0x1001f | (((usc + 0x1000) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | 2 << 4
+        code.map[0:10] = struct.pack('<QH', ls, 0x0108)
+        print('vertex shader: %d B, positions %s' % (len(k), pos), flush=True)
+    elif a.vs0 == 2:
+        E, chunks = 0x0, 2
+        k = A.addr(4, base + 0xd8000) + A.addr(6, base + 0xdc000)
+        k += A.get_sr(0, 80) + A.get_sr(1, 0) + A.wait(4)
+        k += A.iadd_imm(8, 1, 0x20) + A.iadd_imm(9, 0, 0x20) + A.wait(4)
+        k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.end()
+        code.map[0x1000:0x1000 + len(k)] = k
+        ls = 0x1001f | (((usc + 0x1000) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4
+        code.map[0:10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
     if a.bg_sr:
         E3, chunks = 0x3400, 2
         k = A.addr(4, base + 0xe4000) + A.addr(6, base + 0xec000)
@@ -426,6 +469,14 @@ def main():
                 w = struct.unpack_from('<1024I', buf.map, 0xd0000 + kk * 0x2000 + off)
                 idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
                 print('pair %d:%d %s: %d words: %s' % (hi, di, nm, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:16])), flush=True)
+        if a.vs0 == 3:
+            w = struct.unpack_from('<64I', buf.map, 0xd8000)
+            print('VS threads (sr80 stored): %s' % ' '.join(str(j) for j, x in enumerate(w) if x != 0xdeadbeef), flush=True)
+        if a.vs0 == 2:
+            for nm, off in (('VS A[sr80] = sr0+0x20', 0xd8000), ('VS B[sr0] = sr80+0x20', 0xdc000)):
+                w = struct.unpack_from('<4096I', buf.map, off)
+                idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('%s: %d words: %s' % (nm, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:24])), flush=True)
         if a.count:
             print('invocations: end of tile %d, background %d' % (struct.unpack_from('<I', buf.map, 0xf0100)[0], struct.unpack_from('<I', buf.map, 0xf0200)[0]), flush=True)
         if a.bg_store:

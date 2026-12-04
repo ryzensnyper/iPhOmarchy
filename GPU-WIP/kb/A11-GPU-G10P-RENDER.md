@@ -610,3 +610,24 @@ AGXMetalA11's VDMEncoderGen2 exactly in the block layout:
 - Plan: VDM stream = PPP state blocks (header + ISP ctl/A/B, viewport,
   output selects, varyings, fragment program), VDM state (vertex ESL),
   INDEX_LIST draw of 3 vertices, terminate.
+
+### First vertex shader runs (draw01..03, 2026-12-05)
+
+- VDM stream `PPP(terminate state), INDEX_LIST {0x6e440600, 3, 0, 0, 0xaa},
+  terminate` with **no VDM state**: the TA fetches a vertex ESL from
+  **USC code base + 0** (draw01: our zero words read as no-ops up to the
+  unmapped page at +0x4000 -> fault 0x2c00004000, requester 0x11,
+  recovered).
+- ESL at code+0 = bare stop: TA times out (no fault). ESL = LoadShader of a
+  store probe: **the TA completes, the fragment job completes, and 32
+  vertex threads run** (sr80 = 0..31, one SIMD group for 3 vertices).
+- Apple's passthrough_vertex/clearvertex (ds-g10p corpus): inputs loaded
+  with opcode 0x05 (base byte 0xc0, immediate offsets), outputs written by a
+  4-byte op `{0x0101 | (2 * reg) << 10 [| 0x80 last], 0x8040 | slot}`;
+  passthrough emits slot 3 = r3 (w = 1.0), slot 0..2 = r2, r1, r0, then stop.
+- With those output ops and per-vertex x/y from tables (draw03 a/b, pixel
+  and NDC coordinates) the TA still bins **nothing** (region headers and PB
+  unchanged). Missing: PPP state (output selects / vertex size, ISP
+  object type, viewport), the VDM_STATE token (VS output size, cam size).
+- Note: the USC caches code across jobs. The post-render compute (its ESL
+  also at code+0) ran the stale vertex kernel -> word 0xeeeeeeee.
