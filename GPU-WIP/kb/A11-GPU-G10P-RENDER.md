@@ -133,6 +133,23 @@ device (3 on the A11: the firmware's 3D loop selects units 0..2).
 PM slot reads in StartTA: +0xa0, +0xa4, +0xa8, +0xac, +0xb0, +0xb4, +0xb8:
 the A10 slot layout (mlist, mtile array, vheap table, skip).
 
+## Why the pre-merge writers never worked
+
+`gpu/t8015-g10p-v3`'s `pvr_apple_g10p_write_ta_job()` / `_3d_job()` used the
+A10's SKU numbers (5 StartTA, 6 FinalizeTA, 7 Start3D, 8 Finalize3D, 2 End)
+and the A10 argument layouts. On G10P op 5 is an RGX write, 7 the unsupported
+RegWriteStream (panic), and End is 0x18 with bit 30. The queue builders
+(`build_ta` / `build_3d`, as `build_compute_queue`) are still the right shape.
+
+## Register names
+
+Neither the kernel's `pvr_rogue_cr_defs.h` nor Mesa's `csbgen/rogue/cr.xml`
+(field layouts only, no offsets) gives the TA/3D register offsets; on Rogue
+they are firmware-side. Names come from the A10 slot names where the shift
+holds (TE block above). A job interface can pass the values through, as the
+A10's Apple extension does; the kext fills give iOS's values (constants
+above).
+
 ## Next
 
 1. Name the registers: what the kext TA/3D-object fields are (Metal's
