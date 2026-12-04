@@ -13,11 +13,21 @@ whose buffers all live in one mapped 1 MiB buffer object:
     +0x40000  per-unit buffers, 0x8000 apart (cmd +0x88)
     +0x70000  region headers      (regs64[2])
     +0x78000  tail pointers       (regs64[3])
+    +0x80000  free-list stack: PM page numbers (parameter buffer pa >> 12)
+    +0x84000  free list +0x38 buffer, +0x88000 free list +0x58 buffer
+    +0x8c000  VDM call stack      (regs64[9], A10 0x418)
+    +0x90000/+0x98000 regs64[6]/[7] buffers (--ctx-bufs)
+
+The stream is the A10's geometry-only ending: a PPP state block pointing at
+{state header, TERMINATE0 = last tile column/row, TERMINATE1}, then VDM
+STREAM_TERMINATE; register values are the A10 self-test's 64x64 target
+mapped onto the G10P StartTA layout. The free list's pages are the DEBUG
+module's 1 MiB parameter buffer (debugfs apple_g10p_pb).
 
 Each buffer has its own offset, so a GPU fault's address names the field.
 Reads back the job's result from dmesg (the driver logs it).
 
-    g10p-ta.py [--zero-units] [--dump]
+    g10p-ta.py [--zero-units] [--no-fl] [--bare-stream] [--ctx-bufs] [--dump]
 """
 import argparse, importlib.util, os, struct, sys
 
@@ -30,6 +40,8 @@ BO_OFF = 0x100000          # from the general heap base
 BO_SIZE = 0x100000
 STREAM, MLIST, MTILE, VHEAP, UNITS, RGN, TAIL = (0x0, 0x10000, 0x20000, 0x30000,
                                                 0x40000, 0x70000, 0x78000)
+STACK, FL38, FL58, CSTACK, CTX0, CTX1 = 0x80000, 0x84000, 0x88000, 0x8c000, 0x90000, 0x98000
+PB_SIZE, PM_PAGE = 0x100000, 0x1000
 UNIT_STRIDE, UNIT_SIZE = 0x8000, 1
 TERMINATE = 6 << 29
 
@@ -43,9 +55,16 @@ def debugfs_file():
     raise SystemExit('no apple_g10p_render (DEBUG module not loaded?)')
 
 
+def parameter_buffer(f):
+    return int(open(os.path.join(os.path.dirname(f), 'apple_g10p_pb')).read(), 16)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--zero-units', action='store_true', help='leave the unit entries 0')
+    ap.add_argument('--no-fl', action='store_true', help='no free list (as step 2 round 1)')
+    ap.add_argument('--bare-stream', action='store_true', help='stream = STREAM_TERMINATE only')
+    ap.add_argument('--ctx-bufs', action='store_true', help='regs64[6]/[7] -> zeroed buffers')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
 
@@ -71,16 +90,32 @@ def main():
         return 1
 
     base = buf.addr
-    struct.pack_into('<I', buf.map, STREAM, TERMINATE)
-    regs32 = [0x20000, 0x88, 2, 0, 0, 0, 0, 0]
-    regs64 = [0, 0x1e3ce5081e3ce508, base + RGN, base + TAIL, 0, 0, 0, 0, 1, 0, base + STREAM]
+    f = debugfs_file()
+    if a.bare_stream:
+        struct.pack_into('<I', buf.map, STREAM, TERMINATE)
+    else:
+        st = base + STREAM + 0x100
+        struct.pack_into('<3I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff, TERMINATE)
+        struct.pack_into('<3I', buf.map, STREAM + 0x100, 0x02000000, 0x00040001, 0)
+    pages, pb = 0, 0
+    if not a.no_fl:
+        pb = parameter_buffer(f)
+        pages = PB_SIZE // PM_PAGE
+        struct.pack_into('<%dI' % pages, buf.map, STACK, *[(pb >> 12) + i for i in range(pages)])
+        print('parameter buffer %#x, %d pages' % (pb, pages), flush=True)
+    # A10 self-test 64x64 target: TE_PSG, 0xc78, PPP_CTRL, PPP_SCREEN, TE_SCREEN,
+    # TE_MTILE1/2, macrotiles
+    regs32 = [0x20000, 0x88, 2, 0x003f003f, 0x1001, 0x10100c, 0x10100c, 16]
+    ctx = [base + CTX0, base + CTX1] if a.ctx_bufs else [0, 0]
+    regs64 = [0, 0x1e3ce5081e3ce508, base + RGN, base + TAIL, 0x88, 0, ctx[0], ctx[1], 1,
+              base + CSTACK, base + STREAM]
     units = [0, 0, 0] if a.zero_units else \
         [(base + UNITS + i * UNIT_STRIDE) | UNIT_SIZE << 1 | 1 for i in range(3)]
-    rec = struct.pack('<II8I11Q3Q3Q', 0x314a4154, 0, *regs32, *regs64, *units,
-                      base + MLIST, base + MTILE, base + VHEAP)
-    assert len(rec) == 176
+    rec = struct.pack('<II8I11Q3Q3QQIIQQ', 0x314a4154, 0, *regs32, *regs64, *units,
+                      base + MLIST, base + MTILE, base + VHEAP,
+                      base + STACK if pages else 0, pages, 0, base + FL38, base + FL58)
+    assert len(rec) == 208
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
-    f = debugfs_file()
     fd = os.open(f, os.O_WRONLY)
     try:
         os.write(fd, rec)
@@ -93,7 +128,8 @@ def main():
         os.close(fd)
     if a.dump:
         for name, off in (('stream', STREAM), ('mlist', MLIST), ('mtile', MTILE), ('vheap', VHEAP),
-                          ('unit0', UNITS), ('regions', RGN), ('tails', TAIL)):
+                          ('unit0', UNITS), ('regions', RGN), ('tails', TAIL),
+                          ('stack', STACK), ('fl38', FL38), ('fl58', FL58), ('cstack', CSTACK)):
             w = struct.unpack_from('<8I', buf.map, off)
             print('  %-8s %s' % (name, ' '.join('%08x' % x for x in w)))
         nz = [i for i in range(0, BO_SIZE, 0x1000) if any(buf.map[i:i + 0x1000])]

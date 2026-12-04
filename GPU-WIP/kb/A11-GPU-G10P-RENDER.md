@@ -273,3 +273,40 @@ ta2(-dmesg).
 - Next: find how the kext submits the type-5 object (probably its own
   entry on the geometry queue that the scheduler links to the next TA
   command), then give the free list a mapped stack of PM pages.
+
+### The geometry stage completes (2026-12-04 night, rounds ta3/ta4)
+
+**First complete G10P geometry job**: stamps = seq, ring consumer advances,
+no fault, no firmware crash (gpu-probes/ta4). What it took, on top of step 2:
+
+- **PPP terminate stream** (as the A10): `0x300 | hi(state)`, `lo(state)`,
+  `0xc0000000`; state = `0x02000000, 0x00040001 (TERMINATE0: last tile
+  column/row), 0`.
+- **64x64 TE/PPP values** (A10 self-test, mapped through the StartTA
+  layout): regs32 = 0x20000 (0x14c88 TE_PSG), 0x88 (0x10130), 2 (0x10120
+  PPP_CTRL), 0x003f003f (0x10128 PPP_SCREEN), 0x1001 (0x14c78 TE_SCREEN),
+  0x10100c x2 (0x14c68/70 TE_MTILE1/2), 16 (0x14c80); regs64[4] = 0x88,
+  regs64[9] = a zeroed call-stack buffer (0x14c30, = A10 0x418 + 0x14818).
+- **A free list bound through a type-5 command**: the command ring is
+  scanned by fw 0x14bcc, which branches on the command type (0..9; 0 TA, 1
+  3D, 3 compute, 5 free-list bind, 6 free-list release, ...). A type-5
+  object `{5, GPU MMU context (0), value for fl+8, free list fw VA, token}`
+  placed on the ring **right after the TA command** is linked to its pool
+  entry (+0xc) and handed to the TA dispatch, which loads the free list into
+  the PM (fw 0x17be0). The work ring gets **one** entry for the job, whose
+  head covers both commands (two work entries -> crash at fw 0x2167c on the
+  empty second one).
+- Free list (A10 layout + 4): +0x1c stack GPU VA, +0x24 pages * 4, +0x28 0,
+  +0x2c pages / 32, +0x30 0 (= PM state +4: no grow), +0x38 buffer, +0x40
+  PM state, +0x44 pages - 1, +0x50 PM state + 0x40, +0x54 0x20000, +0x58
+  buffer. **Stack entries are PM page physical addresses >> 12** (4 KiB PM
+  pages; the DEBUG module's 1 MiB dma buffer, debugfs apple_g10p_pb).
+- Result: PM free-list registers loaded (0x144ac = stack hi, 0x144b4 = top
+  0xff, 0x144b8 = 0xfa: 5 pages taken), MLIST = the 5 pages, MTILE array
+  updated, region headers written, 0x14530 = 0xd.
+- **Open: the PM writes pages back to the stack later** (GPU write fault at
+  stack + 0x3c0, requester 0x1, after the script's VM was gone and compute
+  ran in another VM). The free list must stay mapped (a shared/kernel heap
+  as Rogue does) or be released (fragment job, type-6) before its VM goes.
+- Next: a fragment job that consumes this geometry output (Start3D with
+  the region headers / PM state, type-6 release), keeping one VM for both.
