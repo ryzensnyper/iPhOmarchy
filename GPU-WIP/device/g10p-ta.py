@@ -110,6 +110,11 @@ def main():
     ap.add_argument('--eot-sr', action='store_true', help='EOT shader: buf[0xe0000 + sr48*4] = sr0, buf[0xe8000 + sr48*4] = sr80')
     ap.add_argument('--bg-sr', action='store_true', help='background shader: C[sr0] = sr1+0x20, D[sr1] = sr0+0x20 at buf+0xe4000/0xec000; enables bg')
     ap.add_argument('--count', action='store_true', help='EOT and bg shaders increment counters at buf+0xf0100 / +0xf0200 (load/add/store); enables bg')
+    ap.add_argument('--ls-or', type=lambda x: int(x, 0), default=0, help='OR into probe LoadShader words (fragment transform, e.g. 0x100040100)')
+    ap.add_argument('--sr-sweep', default='', help='EOT shader: for each sr N, buf[0xc0000 + i*0x1000 + srN*4] = srN (e.g. 48,49,56,57,80,81)')
+    ap.add_argument('--sr-fixed', action='store_true', help='with --sr-sweep: store each sr value at index 0 (no indexing)')
+    ap.add_argument('--split', default=None, help='TA alone, then set 40-bit region headers (e.g. "0=0xb0,1=0x30" or "" for none), then a fragment-only submit (flags|2048)')
+    ap.add_argument('--pairs-sr', default='', help='program pairs (hdr,data f64 idx) given sr-probe shaders, e.g. 4:5,12:13,14:15; area buf+0xd0000+k*0x2000')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
@@ -238,6 +243,21 @@ def main():
     if a.r16_mtile:
         f64[16] = base + MTILE
         print('0x16040 = mtile array %#x' % f64[16], flush=True)
+    SRS = [int(x, 0) for x in a.sr_sweep.split(',') if x]
+    if SRS:
+        E2, chunks = 0x3000, 2
+        k = b''
+        for i, sr in enumerate(SRS):
+            k += A.addr(4, base + 0xc0000 + i * 0x1000) + A.get_sr(0, sr) + A.wait(4)
+            k += (A.mov(8, 0) + A.wait(2) + A.store32(0, 4, 8) if a.sr_fixed else A.store32(0, 4, 0)) + A.wait(2)
+        k += A.end()
+        assert len(k) < 0x3c0, len(k)
+        code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
+        code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xc0000:0xc0000 + 0x1000 * len(SRS)] = b'\xef\xbe\xad\xde' * (0x400 * len(SRS))
+        f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
     if a.count:
         chunks = 2
         for E, off, regs in ((0x3000, 0xf0100, 'eot'), (0x3400, 0xf0200, 'bg')):
@@ -245,7 +265,7 @@ def main():
             k += A.load32(1, 4, 0) + A.wait(8) + A.iadd_imm(1, 1, 1) + A.wait(4) + A.store32(1, 4, 0) + A.wait(2) + A.end()
             code.map[E + 0x40:E + 0x40 + len(k)] = k
             ls = 0x1001f | (((usc + E + 0x40) & 0xffffffff) >> 6) << 38
-            ls = (ls & ~0xf0) | chunks << 4
+            ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
             code.map[E:E + 10] = struct.pack('<QH', ls, 0x0108)
             buf.map[off:off + 4] = b'\0\0\0\0'
             word = [2, ((usc + E) & 0xffffffff) | 4 * chunks]
@@ -254,6 +274,19 @@ def main():
             else:
                 f64[1:3] = word
         f32[11] |= 0x200
+    PAIRS = [tuple(int(v) for v in x.split(':')) for x in a.pairs_sr.split(',') if x]
+    for kk, (hi, di) in enumerate(PAIRS):
+        E, chunks, area = 0x3800 + kk * 0x200, 2, 0xd0000 + kk * 0x2000
+        k = A.addr(4, base + area) + A.addr(6, base + area + 0x1000)
+        k += A.get_sr(0, 0) + A.get_sr(1, 1) + A.wait(4)
+        k += A.iadd_imm(8, 1, 0x20) + A.iadd_imm(9, 0, 0x20) + A.wait(4)
+        k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.end()
+        code.map[E + 0x40:E + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
+        code.map[E:E + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[area:area + 0x2000] = b'\xef\xbe\xad\xde' * (0x2000 // 4)
+        f64[hi], f64[di] = 2, ((usc + E) & 0xffffffff) | 4 * chunks
     if a.bg_sr:
         E3, chunks = 0x3400, 2
         k = A.addr(4, base + 0xe4000) + A.addr(6, base + 0xec000)
@@ -262,7 +295,7 @@ def main():
         k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.end()
         code.map[E3 + 0x40:E3 + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + E3 + 0x40) & 0xffffffff) >> 6) << 38
-        ls = (ls & ~0xf0) | chunks << 4
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
         code.map[E3:E3 + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xe4000:0xe8000] = b'\xef\xbe\xad\xde' * (0x4000 // 4)
         buf.map[0xec000:0xf0000] = b'\xef\xbe\xad\xde' * (0x4000 // 4)
@@ -277,7 +310,7 @@ def main():
         k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.end()
         code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
-        ls = (ls & ~0xf0) | chunks << 4
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
         code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xe0000:0xf0000] = b'\xef\xbe\xad\xde' * (0x10000 // 4)
         f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
@@ -288,7 +321,7 @@ def main():
         k = A.addr(2, base + 0xf0000) + A.mov(4, 0x33333333) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
         code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
-        ls = (ls & ~0xf0) | chunks << 4
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
         code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xf0000:0xf0010] = struct.pack('<4I', *[0xdeadbeef] * 4)
         f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
@@ -298,7 +331,7 @@ def main():
         k = A.addr(2, base + 0xf0010) + A.mov(4, 0x44444444) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
         code.map[E3 + 0x40:E3 + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + E3 + 0x40) & 0xffffffff) >> 6) << 38
-        ls = (ls & ~0xf0) | chunks << 4
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
         code.map[E3:E3 + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xf0010:0xf0020] = struct.pack('<4I', *[0xdeadbeef] * 4)
         f64[1:3] = [2, ((usc + E3) & 0xffffffff) | 4 * chunks]
@@ -332,6 +365,16 @@ def main():
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
     fd = os.open(f, os.O_WRONLY)
     try:
+        if a.split is not None:
+            os.write(fd, struct.pack('<II', 0x314a4154, flags & ~1) + rec[8:])
+            hdr = [int.from_bytes(buf.map[RGN + 5 * i:RGN + 5 * i + 5], 'little') for i in range(32)]
+            print('split: TA done, region headers %s' % ' '.join('%x' % h for h in hdr), flush=True)
+            for item in (x for x in a.split.strip("'\"").split(',') if '=' in x):
+                i, v = item.split('=')
+                buf.map[RGN + 5 * int(i):RGN + 5 * int(i) + 5] = int(v, 0).to_bytes(5, 'little')
+            hdr = [int.from_bytes(buf.map[RGN + 5 * i:RGN + 5 * i + 5], 'little') for i in range(32)]
+            print('split: fragment on region headers %s' % ' '.join('%x' % h for h in hdr), flush=True)
+            rec = struct.pack('<II', 0x314a4154, flags | 2048) + rec[8:]
         os.write(fd, rec)
         print('geometry job: write ok', flush=True)
         res = 0
@@ -374,6 +417,15 @@ def main():
             print('  stack+%03x %s' % (o, ' '.join('%08x' % x for x in struct.unpack_from('<8I', st1, o))))
         if v != 0x22222222:
             res = 1
+        for i, sr in enumerate(SRS):
+            w = struct.unpack_from('<1024I', buf.map, 0xc0000 + i * 0x1000)
+            idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+            print('sr%d: %d words: %s' % (sr, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:24])), flush=True)
+        for kk, (hi, di) in enumerate(PAIRS):
+            for nm, off in (('A', 0), ('B', 0x1000)):
+                w = struct.unpack_from('<1024I', buf.map, 0xd0000 + kk * 0x2000 + off)
+                idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('pair %d:%d %s: %d words: %s' % (hi, di, nm, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:16])), flush=True)
         if a.count:
             print('invocations: end of tile %d, background %d' % (struct.unpack_from('<I', buf.map, 0xf0100)[0], struct.unpack_from('<I', buf.map, 0xf0200)[0]), flush=True)
         if a.bg_store:

@@ -552,3 +552,30 @@ Probe shaders launched by the background and end-of-tile ESLs
   per-pixel launch: the ESL format for fanning out over a tile (Apple's
   BackgroundObjectProgramVariant / EndOfTileEmitter ESLs) is the next
   thing to decode, together with the pixel back end.
+
+### Only the last tile runs the fragment programs (frag55..62)
+
+- Special registers (names from the AGX2 sreg table) in the EOT/bg shaders:
+  tg_x = tg_y = 1, tg_x/y_size = 32, tp_in_grid = (32, 32), local_x/y = 0,
+  simd_elem = simd_grp = pvquad = pvsimd = 0, cvgmsk 9, smpmskin 0xc,
+  pass 2, ptype 6, libdepth 16, cluster 2. One lane, thread (0,0) of tile
+  (1,1): the programs run once, for the last tile only.
+- The TA (no primitives) writes region headers 0x20 for tiles 0, 1, 16 and
+  0xb0 for tile 17 (0x80 = last?, 0x10 = ?); empty tiles outside the render
+  are 0x60/0x70. Hypothesis: empty tiles are skipped as on Rogue without
+  ISP_CTL.PROCESS_EMPTY_TILES, the last tile is always processed.
+- No effect on this: bit 17 (Rogue PROCESS_EMPTY_TILES) on 0x15308, 0x11f70,
+  0x15300, 0x14658, 0x14610; Apple's LdShdrTransformFragment bits
+  (0x100040100) in the LoadShader word; Start3D +0x54/+0x50 (0x15028 3 vs 6);
+  sr probes in the other program pairs r64[4]/[5], [12]/[13], [14]/[15]
+  (never launched).
+- Apple's fragment LoadShader transform (AGXA11FamilyRenderContext init,
+  stored at ctx+0x568): bit 8 = imageblock non-empty, bits 17..21 =
+  ceil(imageblock bytes / 0x800) (32 -> 0), bits 22..23 = log2 samples,
+  bits 32..35 = pixel bytes / 8 (16 -> 0); imageblock bytes =
+  (bpp & ~3) * tileW * tileH * samples + extra.
+- Kernel DEBUG flag 2048 + g10p-ta.py --split: TA alone, userspace edits
+  the region headers, fragment-only submit. Unedited = same result;
+  setting 0x10 or 0x80 on tiles 0/1/16 makes the fragment job time out
+  (no fault, recovered).
+- Next: real primitives so tiles are non-empty (VDM stream + vertex shader).
