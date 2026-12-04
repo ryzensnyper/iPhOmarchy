@@ -192,6 +192,34 @@
     <value value="1">b</value>
   </enum>
 
+  <!-- bit 40 of the shift-add third halfword: set in every device-proven
+       shiftadd and in passthrough_vertex (0x0115); clear in
+       tile_dispatch_vertex_point (0x0015). Semantics unverified. -->
+  <enum kind="addshiftb40" name="shiftadd bit 40">
+    <value value="0" default="true">std</value>
+    <value value="1">b40</value>
+  </enum>
+
+  <!--
+    st_var trailing-op flag (bits 6:7 of the first halfword). Observed:
+    0 on every output except the last (bit 7) and on clearvertex's single
+    output (bit 6). The values are distinct AGX2 opcodes in the local
+    table (8172 / 8168 / 8166); semantics unverified. [corpus-attested]
+  -->
+  <enum kind="outflag" name="st_var flags">
+    <value value="0" default="true">none</value>
+    <value value="1">single</value>
+    <value value="2">last</value>
+  </enum>
+
+  <!-- bit 22 of the second halfword (0x40). Set on every output of
+       passthrough_vertex / tile_dispatch; clear on clearvertex's single
+       output. Hypothesis: marks a position-bearing output. [corpus-attested] -->
+  <enum kind="outpos" name="st_var bit 22">
+    <value value="0" default="true">plain</value>
+    <value value="1">pos</value>
+  </enum>
+
   <enum kind="shift" name="Shift">
     <value value="0"></value>
     <value value="1">lsl 1</value>
@@ -263,7 +291,14 @@
     opcode 0x05, bit 26 set, bit 46 and the long-length bit 47 set,
     byte 6 = 0x12 (32-bit, mask x), data/base/index in 16-bit halves,
     Ot (bit 24) clear = register offset scaled by the element size.
-    8 bytes. [device-proven, 14Lx/14Ly/14Lz]
+    8 bytes. [device-proven, 14Lx/14Lz]
+
+    Apple's vertex shaders (ds-g10p/*.g10p-o, not redistributable) all use
+    this exact form for the vertex loads: opcode 0x05, byte 5 = 0xc0
+    (bits 46:47), byte 3 = 0x0c (bit 26 + bit 27), uniform membase du0,
+    register offset. Bit 27 is the membase uniform bit: set => uniform
+    base du0, not an immediate offset. The corpus shows no
+    immediate-offset variant. [corpus-attested]
   -->
   <ins name="load" length="8" display="load">
     <exact bit="0:6">0000101</exact>
@@ -283,6 +318,9 @@
     bit 26 clear and byte 5 = 0xd0 (coherency field = 1). The proven bytes
     are 8; whether a 6-byte short form exists is open.
     [device-proven, 14Lx/14Lz]
+
+    Apple's clearvertex uses the same shape (byte 5 = 0xc0, uniform base
+    du0, register offset, coherency = 0). [corpus-attested]
   -->
   <ins name="store" length="8" display="store">
     <exact bit="0:6">1000101</exact>
@@ -296,6 +334,60 @@
     <modifier name="mask" kind="mask" bit="52:55"/>
     <coherency/>
     <waitgroup/>
+  </ins>
+
+  <!--
+    st_var: vertex-output store. Sends the current vertex's output
+    register `dest16` to output slot `slot`. Halfword 0: bit 0 = 1,
+    bit 8 = 1, bits 10:15 = 2*reg (dreg16 dest, like iadd),
+    bits 6:7 = end-of-outputs flag, bits 1:5 and 9 = 0.
+    Halfword 1: bit 31 = 1, bits 16:20 = slot, bit 22 = position flag,
+    bits 21, 23:30 = 0.
+
+    Apple corpus (ds-g10p/*.g10p-o, not redistributable):
+      passthrough_vertex (4 outputs, emitted in order 3,0,1,2; the last
+        op, 0x0181, carries bit 7), tile_dispatch_vertex_point
+        (5 outputs, emitted 4,2,3,0,1; last op 0x0181 carries bit 7),
+        clearvertex (1 output, 0x0141, bit 6).
+    Bit 7 = last output in the program; bit 6 = single output.
+    Bit 22 of the second halfword is set on every output of
+    passthrough/tile_dispatch and clear on clearvertex's output;
+    hypothesis: marks a position-bearing output. Both flag meanings are
+    unverified [corpus-attested].
+
+    The compute kernels' terminator {0x0141, 0x8000} is this same
+    instruction with flags = single and no slot payload.
+
+    These are three AGX2 opcodes in the local table: 8172 (plain),
+    8168 (bit 7 set), 8166 (bit 6 set). No names in libLLVM; named here.
+  -->
+  <ins name="st_var" length="4" display="st_var">
+    <exact bit="0 8">11</exact>
+    <zero bit="1:5 9"/>
+    <modifier name="flags" kind="outflag" bit="6:7"/>
+    <dest16/>
+    <immediate name="slot" bit="16:20"/>
+    <zero bit="21 23:30"/>
+    <modifier name="pos" kind="outpos" bit="22"/>
+    <exact bit="31">1</exact>
+  </ins>
+
+  <!--
+    mov32: rD = imm32. Halfword 0 = 0x0052 | D << 9 (plain register
+    number, NOT doubled), halfword 1 = 0. 6 bytes.
+
+      52 06 00 00 80 3f   r3 = 1.0f   (passthrough_vertex, tile_dispatch)
+      52 02 00 00 00 00   r1 = 0.0f   (clearvertex)
+      52 06 00 00 00 00   r3 = 0      (tile_dispatch)
+      52 04 00 00 80 3f   r2 = 1.0f   (tile_dispatch)
+
+    [corpus-attested]
+  -->
+  <ins name="mov32" length="6" display="mov32">
+    <exact bit="0:8">001010010</exact>
+    <zero bit="14:15"/>
+    <dest1/>
+    <immediate name="imm" bit="16:47"/>
   </ins>
 
   <!--
@@ -317,8 +409,10 @@
 
   <!--
     Shift-add: rD = rS + (rS << 1). Halfword 0 = 0x020e | (2D) << 10 (bit 9
-    set), sources 0xc0|2S, halfword 2 = 0x0115 (shift by 1). 6 bytes.
-    Apple's passthrough_vertex uses the same form. [device-proven, 14Lz]
+    set), sources 0xc0|2S, halfword 2 = 0x0115 with b40 set, or 0x0015
+    in Apple's tile_dispatch_vertex_point (bits 0,2,4 = 0x15 always; the
+    b40 bit's effect is unverified). 6 bytes.
+    [device-proven, 14Lz; bit 40 corpus-attested]
   -->
   <ins name="iadd_shl1" length="6" display="shiftadd">
     <exact bit="0:3">1110</exact>
@@ -327,7 +421,9 @@
     <dest16/>
     <src kind="iaddsrc" bit="16:23"/>
     <src kind="iaddsrc" bit="24:31"/>
-    <exact bit="32:47">0000000100010101</exact>
+    <exact bit="32:39">00010101</exact>
+    <modifier name="b40" kind="addshiftb40" bit="40"/>
+    <exact bit="41:47">0000000</exact>
   </ins>
 
   <!--

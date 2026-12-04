@@ -72,7 +72,7 @@ stop
 K1_TEXT = K0_TEXT.replace(
     'store r1, dr6, r0.sx, i32, x, coherent1, a\n',
     'store r1, dr6, r0.sx, i32, x, coherent1, a\n'
-    'shiftadd r1, ^r1, ^r1\n'
+    'shiftadd r1, ^r1, ^r1, b40\n'
     'wait a\n'
     'wait a\n').replace(
     'iadd r1, 1, r1\n',
