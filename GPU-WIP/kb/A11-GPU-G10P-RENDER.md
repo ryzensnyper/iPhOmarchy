@@ -813,8 +813,10 @@ x10 = ESL_va & ~0x3f ; bfxil x10, token_word2, #0, #6 ; word2' = x10
 ```
 
 (`0x209d51e24`–`0x209d51e30`). The source address is read from the
-variant (`[variant + 0x28]`, or `[variant + 0x68]` when arg-bit 1 is set)
-and bumped by 16 afterwards. If the 5th arg (w5) is set, one extra word —
+variant at `[variant + 0x28]`, or `[variant + 0x68]` when bit 2 of the
+caller's argument word is set while bit 1 is clear (`x10 = argword;
+x10 = (argword>>1)&2 if !(argword&2) else 0; [variant + x10 + 0x28]`),
+and that slot is bumped by 16 afterwards. If the 5th arg (w5) is set, one extra word —
 `[variant+0x888]` — is appended after the 4 token words (`0x209d51e38`).
 [static]
 
