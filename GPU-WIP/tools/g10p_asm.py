@@ -40,11 +40,11 @@ def get_sr(r, sr):
 
 
 def _mem(store, data, base, off):
-    R, A, O = 2 * _reg(data), 2 * _reg(base), 2 * _reg(off)
+    rd, A, O = 2 * _reg(data), 2 * _reg(base), 2 * _reg(off)
     if base == 31:
         raise ValueError('base needs base and base + 1')
     v = (0x45 if store else 0x05) | 1 << 8          # opcode, i32 format
-    v |= (R & 0x3f) << 10 | (R >> 6) << 40
+    v |= (rd & 0x3f) << 10 | ((rd >> 6) & 3) << 40
     v |= (A & 0xf) << 16 | (A >> 4) << 36
     v |= (O & 0xf) << 20 | ((O >> 4) & 0xf) << 32 | (O >> 8) << 56
     v |= (0 if store else 1) << 26                  # loads: bit 26 (Ot = 0: register offset)
@@ -61,6 +61,30 @@ def store32(s, base, off):
     return _mem(True, s, base, off)
 
 
+def store32_imm(s, base_lo, off, shift=0):
+    """[dr<base_lo> + off * 4] = s, off a 32-bit sign-extended immediate
+    (G10P.xml memindex case 1: bit 16 = 1, bit 17 = 0). The immediate offsets
+    can be added (two 32-bit words either side of 2**31 need no carry
+    resolution), so this is the building block of a 32-bit pixel index: two
+    stores, low 16 bits then the high 15 bits."""
+    rd, A = 2 * _reg(s), 2 * _reg(base_lo)
+    if base_lo == 31:
+        raise ValueError('base needs base and base + 1')
+    if not -0x80000000 <= off < 0x80000000:
+        raise ValueError('index %d out of the sign-extended range' % off)
+    o = off & 0xffffffff
+    v = 0x45 | 1 << 8
+    v |= (rd & 0x3f) << 10 | ((rd >> 6) & 3) << 40
+    v |= (A & 0xf) << 16 | (A >> 4) << 36
+    v |= (o & 0xffff) << 20 | ((o >> 15) & 1) << 35
+    v |= (o >> 31) << 56                            # o8: m (the top bit)
+    v |= 1 << 26                                    # Ot = 1: immediate offset
+    v |= 0 << 24                                    # sign-extended
+    v |= (shift & 3) << 42                          # shift: address unit 2**shift (i32)
+    v |= 0xd0 << 40 | 0x12 << 48
+    return v.to_bytes(8, 'little')
+
+
 def iadd_imm(d, s, imm):
     if not 0 <= imm < 64:
         raise ValueError('immediate %d (0..63 only)' % imm)
@@ -70,6 +94,17 @@ def iadd_imm(d, s, imm):
 def iadd(d, s1, s2):
     """d = s1 + s2 (registers; G10P.xml iadd, encoding as tools/g10p_isa/asm.py)."""
     return _h(0x000e | (2 * _reg(d)) << 10, (0x40 | 2 * _reg(s1)) | (0x40 | 2 * _reg(s2)) << 8, 0x0011)
+
+
+def add32(d, s1, s2):
+    """d = s1 + s2 with the 32-bit operands of B1 (bytes 6-7 = a6b6, Bs = 0;
+    follow with a wait). Never proven, so only NEXT-TESTS uses it."""
+    return _h(0x010e | (2 * _reg(d)) << 10, (0x40 | 2 * _reg(s1)) | (0x40 | 2 * _reg(s2)) << 8, 0xa6b6)
+
+
+def xor_load(l, r_):
+    """DA.E = DA.L ^ [DA.L] (DA.L += 4): the B1 description's addressing add."""
+    return _h(0x004f | (14 << 2), 0, 0x0018)
 
 
 def add_shl1(d, s):

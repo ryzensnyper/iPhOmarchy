@@ -28,6 +28,9 @@ import struct
 import sys
 import types
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'g10p_isa'))
+import disasm as disasm_mod  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DEVICE = os.path.join(ROOT, 'device')
@@ -242,6 +245,23 @@ VECTORS = [
         '--ppp', 'apple', '--f32', '11=0x300', '--rt-apple3', '512,512',
         '--frag-prog', '4', '--pbe-desc', '512,512', '--eot-pbe',
         '--ls-or', '0x100211e10', '--img-big', '512,512,80,81']),
+    ('tenth-eot-colour', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '512,512', '--frag-prog', '2',
+        '--eot-colour']),
+    ('tenth-eot-probe1', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs',
+        '--geom', '--r16-mtile', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--rt-apple3', '512,512', '--frag-prog', '2', '--eot-pbe', '1']),
+    ('tenth-eot-probe3', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs',
+        '--geom', '--r16-mtile', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--rt-apple3', '512,512', '--frag-prog', '4', '--pbe-desc', '512,512',
+        '--eot-pbe', '3', '--img-big', '512,512']),
     ('ninth-1080-a3', [
         '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
         '--r16-mtile', '--post-compute', '--vs0', '3',
@@ -326,6 +346,8 @@ def load_script(path):
     return mod
 
 
+
+
 def install_fakes(mod):
     """Replace the device side of the loaded script with in-memory objects."""
     bos = []
@@ -354,6 +376,7 @@ def install_fakes(mod):
     def fake_run_kernel(dev, ctx, usc, code, stream, state, out, body, n, tg):
         word = 0x11111111 if '11111111' in body else 0x22222222
         out.map[0:4] = struct.pack('<I', word)
+        # a store of a mov-ed constant (e.g. the --ensure-img-sr2 probe):
         return 1.0, None
 
     mod.U.Dev = FakeDev
@@ -656,8 +679,35 @@ def imgbig_check(script):
               % len([b for b in bos2 if b.size == 0x100000]))
         ok = False
 
-    print('imgbig-check: %s (%#x B BO at %#x, plain --img untouched)'
-          % ('ok' if ok else 'FAILED', isz, 0x8000400000))
+    # the tenth session: the store index is the store's own immediate (16 bits
+    # per store, the high half's index an immediate add of 0x10000); base and
+    # data registers come from mov(16)/mov(3) and carries come only from the
+    # immediate - no register arithmetic on the base
+    code = [b for b in bos if b.addr == 0x2c00000000][0].map
+    cs = disasm_mod.disassemble(bytes(code[0x2840:0x2840 + 0x7c0]))[0]
+    sts = [a for _, _, a in cs if a.split()[:1] in (['store'], ['a8132'])]
+    # the single store is the XML store with Ot = 1 (an immediate index, the
+    # disassembler's label for it is a8132) on base dr16 (r16:r17), data r3
+    sts = [a for _, _, a in cs if a.split()[:1] in (['store'], ['a8132'])]
+    if not (len(sts) == 1 and 'o3=r16' in sts[0] and 'o2=r3' in sts[0]):
+        print('FAIL: --img-big (%s) stores %r' % (a.img_big, sts))
+        ok = False
+    if not any(x.startswith('mov ') and ', 4194304' in x for _, _, x in cs):
+        print('FAIL: --img-big base is not mov r16, 0x400000')
+        ok = False
+    for name, argv in VECTORS:
+        if name.startswith('img-big') or name.startswith('tenth-img'):
+            modv, bosv, recv, _ = run_vector(script, argv)
+            cod = [b for b in bosv if b.addr == 0x2c00000000][0].map
+            linesv, _ = disasm_mod.disassemble(bytes(cod[0x2840:0x2840 + 0x7c0]))
+            sv = [a for _, _, a in linesv if a.split()[:1] in (['store'], ['a8132'])]
+            if not sv or not all(a.startswith('a8132') and 'o3=r16' in a and 'o2=r3' in a for a in sv):
+                print('FAIL: %s stores %r' % (name, sv))
+                ok = False
+    print('imgbig-check: %s (%#x B BO at %#x, store index = immediate in %d '
+          'stores %s, plain --img untouched)'
+          % ('ok' if ok else 'FAILED', isz, 0x8000400000, len(sts),
+             ' '.join(sts)))
     return 0 if ok else 1
 
 

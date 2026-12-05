@@ -3268,3 +3268,51 @@ T2 was not run: it carries the same fragment-word-4 descriptor as draw59.
    §4.2) is still open.
 4. **The `--eot-pbe` EOT kernel stores nothing**, even when the job
    completes (draw59c), while B1's `--eot-store` kernel did store.
+
+## Full-screen image and the EOT path (offline, 2026-12-06, tenth session)
+
+Labels: **[proven]** = device-tested; **[static]** = decoded from the kext / Apple's binaries; **[corpus]** = read from Apple's shader objects; **[hypothesis]** = consistent but unproven; **[unknown]** = no evidence. No device access this round; every value below is static decode + the dry run.
+
+### 1. Why the round-9 `--img-big` failed, and the store forms
+
+draw57–58 stored through the **base pair** after `iadd(6, 6, 2)` and faulted at `8<<32 | (y·W+x)·4`, i.e. the high word of r6 was 0 (KB 9's log). What the device showed is precise: the base register r6 is written by `mov r7, high; mov r6, low` (the `addr` form) and then by the 32-bit `iadd`; the result lost the `0x00400000` low word, so **the 32-bit iadd into a register that also feeds a store base does not do what the compute kernels do with r2/r3** **[device draw57–58; the cause is open — the ISA KB's a2084 iadd and the G10P.xml operand forms were both used in the compute kernels, so this is register/encoding-specific, not generic]**. Two consequences:
+
+- **The store's own index is the safe place.** `store r3, [dr6], r2` (the proven register-index store of the compute kernels and draw53–55) adds an index register to the base pair and leaves the base untouched for the next lane **[proven: draw53–55]**.
+- **The register index is 16-bit** (draw55's wrap; the XML `memindex` reg field is 8 bits + size/zx). It covers 65 536 pixels.
+- **The XML memindex immediate** (case 1, bit 16 = 1, sign-extended, `[driver + displacement]`) would give a 32-bit index; our assembler emits it with bit 26 = 1 (`store32_imm`). **It is unproven on the device** (the a6223 image-store path never exercised it, and no compute kernel uses it) **[static encoding; unknown hardware]**. A 512-pixel row is also ≥ 2·512·2 = 2 KB, so an immediate byte offset *could* reach the window; the script only uses the *zero* immediate in probes.
+
+Rebuilt `--img-big` (KB §5):
+
+- DS 1 (default), **W·H ≤ 65 536 and W a power of two**: the proven store (`addr(6, IMG); store32(3, 6, 2)`, index register = r2). This is draw53–55's program **[proven]**.
+- DS 1 + `--img-imm`: one 32-bit sign-extended store immediate (probe).
+- DS 2: row = y << 21 (W ≤ 2**19), idx = row + x, and the store's shift field 3 (bytes), so (2x, 2y) is housed in one immediate index (probe). The shift field is from the XML (`shift` bits 42:43); its meaning on the store is **[static, unproven]**.
+
+The image BO stays size-checked (`round_up(W·H·4, 0x1000)`, 1080×1920 = `0x7E9000`) at `general + 0x400000`, and a 2x store keeps every pixel index < 2**31 so the sign-extended immediate cannot go negative.
+
+For an FS store to reach more than 65 536 pixels without the immediate, the **free-register route** (build idx in two halves with `mov` + `add32`, then `store`s) needs the add32 I built in the restore (`g10p_asm.add32`, the B1 high-element bytes). That is a half unknown here: it needs a read-back of two `mov`-ed values through xor_load. Not tested this round; T3/T4 measure the immediate instead.
+
+### 2. The end-of-tile path
+
+1. **Why round 9's `--eot-pbe` stored nothing** — known facts from handback 9 (draw59c): the job completed, the FS stored (3350 px), the EOT read-back was all `deadbeef`, and the probe kernel's own store **faulting at `0x18001_e0340`** while all other stores of the same kernel completed **[device]**. The probe was: SR reads into r0 (sr0..sr11), index = r5 = 0 via a mov (draw56 showed r8 = 0 hung the FS), `store32(0, dr4, r5)` with `addr(4, buf+0xe0000)`, then a read-back through `addr(24, buf+0xe0300)` and index r5 of r6. The fault VA `0x18001_e0340` has the **FS-side low word `0x18000000`** — the kernel's read of 0x18000000-based data, not of the main BO r24. So the read-back's base was the fragment programme's own data view, which does not contain our BO **[hypothesis]**. A second difference: round 7's B1 kernel is the only **proven** storing kernel; it reads into r0, stores at index 0 through an `addr` base, ends with `A.end()`, and is launched by the EOT pair at r32[0..1] (`--eot-store`) **[proven: draw36]**.
+
+   The fixed probe `--eot-pbe SHAPE` reuses exactly the B1 shape (addr bases, SR into r0, stores at index 0), launched by `--progs` (r32[0..1]) or by fragment block word 1/2 (shape 3). Shapes 0–2 also run three tiny extra tests whose result says whether r0 is a full 32-bit register in the EOT (a mov-ed constant stored bytes 0–3 = `0x600d0000`, then a load of the block's own word 0x20 + 1 stored). Every shape ends with `A.end()` except 0, which tests that too.
+
+2. **Where the PBE descriptor really goes** — from the kext (KB 9 §4.2): `FramebufferGen3` bakes the 24-byte descriptor into the `EndOfTileProgramVariant` at `+0x258` (bitmask `+0x1a0`), and `emitEndOfTileArgumentsEarly` copies 0x80 bytes per descriptor into the EOT **PDS** (the `r94:r95` pair region); nothing there comes from the fragment block. Fragment block word 4 is therefore the wrong place **[static; device draw59 timed out]**; the probe that can reach it without a kernel is the EOT reading its own state via get_sr **[hypothesis]**. The PBE route stays ranked first only in the sense that the hardware conversion exists; it cannot be driven until the PDS copy is found.
+
+3. **The descriptor-free route** is unchanged from KB 9 §4.2: tib config, a6223 tilebuffer write, a2767 EOT read. T1/T2 measure whether an EOT shader can store at all, which that route needs as well.
+
+### 3. Region-header sizing (what draw60 measured)
+
+draw60 at 1080×1920 had **non-zero pages `0x70000..0x73000`** in its dump **[device]** — the region array occupied less than 0x4000 there. The exact byte count in that dump was not recorded, so the A2 question stays open: 0x50·M = 0x3C00 (the kext's RT+0x10 formula), the touched-row rule (0xA0 per tile row) and 0x50·M·4 = 0xF000 (`U = 4`, 16×16 utiles, KB 9 §2) all fit inside four pages for this target **[hypothesis; discriminator: count the region bytes in a T6-style `--dump`]**. The script's 0x8000 RGN buffer holds any of the three at 1080×1920; a future wider target does not.
+
+### 4. Register facts gathered on the way
+
+- **Fragment block word 1 = the shader programme pair, word 4 ≠ 0 times out the fragment job** (`--pbe-desc` in word 4, draw59) **[device]**.
+- **Round 9 read r6 = 0 after `addr(6, IMG)` + `iadd`** (draw57–58) and **round 8 hung the FS with `mov r8 = 0`** (draw56); the register-index store (`store32(3, 6, 2)`) is the only proven storing form for the FS **[device]**.
+- **The EOT kernel's read-back through a mov-ed base faulted with the FS-side image low word** (`0x18001_e0340`), so our BO is not FS-visible at the EOT's own data view **[device]**.
+
+### 5. Script changes (all additive)
+
+`device/g10p-ta.py`: `--img-big` rebuilt (§1: register store at DS 1 with W·H ≤ 65 536, `--img-imm` for the 32-bit immediate, `--img-ds 2` for the (2x, 2y) housing), `--pbe-desc` back to PPP block word 4 (+0x10..+0x1c = descriptor words 1–4), `--eot-pbe SHAPE` 0–3 (§2). `tools/g10p_asm.py`: `store32_imm` (XML memindex case 1, used), `add32`/`xor_load` (B1 forms, unused). `tools/g10p_ta_dryrun.py`: the `tenth-*` vectors.
+
+**Equivalence vs `3cd3e82`** (the base handover #10 names): 45 shared vectors, **39 have identical record and 1 MiB-buffer hashes**; the 6 that differ are the deliberate rebuilds `pbe-desc`, `pbe-tib`, `tib-desc`, `tenth-eot-colour`, `tenth-eot-probe1`, `tenth-eot-probe3` (declared in NEXT-TESTS). Every other command (`baseline`, `apple-frag2`, `bare-stream`, the r32/r64/f32/f64/s3d overrides, `split`, the `rt-apple*` family, `ninth-*`, `img-big-*`) produces the same record and buffer as before. The checks (`--r64-check --taj2-check --s3d-check --rt-apple2-check --rt-apple3-check --imgbig-check`), `py_compile` and `g10p_isa/run-tests.sh` pass.
