@@ -2311,3 +2311,286 @@ entries), and the 16-entry mtile array is
 `{k << 24 | 0x28·m, 0x08001700 + row}`. The fragment side walks only some
 tiles, so the 3D-side tile walk (macrotile size, region layout, mtile
 array) needs Apple's exact size formulas. This is handover #7, item A.
+
+## Render targets, tilebuffer output and varyings (offline, 2026-12-05, seventh session)
+
+Offline only (no device access). Sources: the G10P kext `__TEXT_EXEC`
+disassembly (`/home/doug/Known Good State/firmware/GPU/g10p_exec.asm`,
+cited as kext `0x…`), the kext `__TEXT` rodata (`AGXG10P__TEXT.bin`,
+kext `__TEXT+0x…`), Apple's driver shaders (`ds-g10p/*.g10p-o`, 94 objects,
+decoded with `tools/g10p_isa/disasm.py` + the local Apple-encoding table),
+Mesa 4.4 G11 diffs (local scratch, not committed), and this tree's own
+tools. Labels: **[proven]** = read out of code/corpus bytes; **[static]** =
+from the disassembly, arithmetic verified; **[corpus]** = read from Apple's
+shader objects, never executed; **[device]** = this tree's earlier logs;
+**[hypothesis]** = inference, unverified. No Apple bytes were committed.
+
+### 1. Render-target geometry, derived (kext 0x43f60 TA side, 0x43c88 3D side)
+
+Both functions take the TA object in x0 and fill RT+0xb0..RT+0x110 (the
+"RT" region of the TA object; the handover's per-draw fields). D =
+`[x0+0x40]` = packed {W, H}. With 32×32 tiles, 1 sample, fx = fy = 1
+(fx/fy = 2 iff the object's tile-size word `[x0+0x90]/[+0x94]` == 16, i.e.
+16-px tiles) **[static, kext 0x44064..0x4407c]**:
+
+| field | formula (W, H pixels) | 64×64 value | device reg |
+|---|---|---|---|
+| tx, ty | ceil(W/32), ceil(H/32) | 2, 2 | — |
+| n_x, n_y | **3 + ceil(tx/4)**, **3 + ceil(ty/4)** | 4, 4 | — |
+| PPP_SCREEN `[ta+0x100]` | ((H−1) << 16) \| (W−1) | 0x3f003f | r32[3] |
+| TE_SCREEN `[ta+0x104]` | ((ty−1) << 12) \| (tx−1) | 0x1001 | r32[4] |
+| TE_MTILE1 `[ta+0x108]` | (n_x << 18) \| (n_x << 10) \| (3·n_x) | 0x10100c | r32[5] |
+| TE_MTILE2 `[ta+0x10c]` | (n_y << 18) \| (n_y << 10) \| (3·n_y) | 0x10100c | r32[6] |
+| mtile stride `[ta+0x110]` | n_x·n_y | 16 | r32[7] (0x14c80) |
+| tile count `[ta+0x118]` | tx·ty | 4 | — |
+| `[ta+0x10]` | 80·M, M = (fx·n_x)·(fy·n_y) | 1280 | — |
+| `[ta+0x20]` | 5·M | 80 | f64[17] = 0x16048 **= ta+0x20 >> 2 = 20** [device] |
+| f32[8] `[ta+0xbc]` | (fx·n_x << 16) \| (fy·n_y) | 0x40004 | 0x16038 |
+
+Derivation of n: `v3 = 3 + ((D+31) >> 5)` (per axis), then
+`n = 3 + (v3 >> 2)`; since floor((t+3)/4) = ceil(t/4), **n = 3 +
+ceil(tiles/4)** per axis **[static, kext 0x44020..0x44040]**. The handover
+#7 guess "(n<<18)|(n<<10)|(3n) with n = W/16" is **wrong**: n counts
+macrotiles + 3, not pixels/16, and TE_MTILE1/2 use *separate* X and Y
+values (identical only for square targets). The shift pairs come from
+kext `__TEXT+0x8d0` = {10, 18} / `+0x8d8` = {18, 10} (X uses {18,10},
+Y {10,18}; both orders appear, per lane) — this corrects HANDBACK's
+"(10,14)/(18,22)" **[static]**.
+
+All the device-known 64×64 values match: 0x3f003f, 0x1001, 0x10100c,
+16, 0x40004, f64[17] = 20 **[device]**.
+
+**Sample positions and tile mode** (`--geom` already models these):
+`[ta+0xf0]` = tile mode: width bit (0x1000/0x2000 by `cmp #0x20`), height
+bit (0x4000/0x8000), | log2(samples) via `clz` + rodata table at kext
+`__TEXT+0xbb0` **[static, 0x44178..0x44198]**; 32×32 + 1 sample = 0xa000
+[device]. `[ta+0xf8]` packs up to 16 nibbles: nibble k = low 4 bits of the
+u32 at `ta+0x4c + 4k` (k = 0..15, with packed shift pairs up to +0x98)
+**[static, 0x4407c..0x44150]**; 1 sample gives 0x88 **[device + A10]** —
+consistent with sample 0 at (8, 8)/16 = (0.5, 0.5) (X and Y nibbles)
+**[hypothesis]**.
+
+**The six line-rasterisation floats** (`[ta+0xc0..0xd4]`, device
+r32[2..7] spot / f32[2:8]) — computed with **f32 arithmetic** from the
+constants 0x3e89309c = tan 15° and 0x3fddb3d9 = tan 60° **[static, kext
+0x43db4..0x43e28]**:
+
+| word | formula |
+|---|---|
+| [ta+0xc0] | f32(0x3e89309c) / f32(W) |
+| [ta+0xc4] | f32(0x3e89309c) / f32(H) |
+| [ta+0xc8] | f32(0x3fddb3d9) / f32(W) |
+| [ta+0xcc] | f32(0x3fddb3d9) / f32(H) |
+| [ta+0xd0] | f32(W) · 16.0 |
+| [ta+0xd4] | f32(H) · 16.0 |
+
+If W == 0 the W-column constants are 0x378930a3 / 0x38ddb3d7 / 0x48800000
+(and the same for H == 0, each axis independently, kext 0x43e2c..0x43e60).
+0x48800000 = 16·16384, so the fallback equals W = H = 16384 to within
+1–3 ULP **[static]** (the constants are not bit-exact f32(16384) results,
+so they were precomputed another way — **[hypothesis]**: f64 then
+rounded). Note the division is f32, so `math.tan(15°)/W` in Python (f64)
+can differ in the last bits from the kext value (e.g. 0x…0a3 vs 0x…09c
+at W = 64).
+
+**Worked table** (32×32 tiles, 1 sample; all values **[static]** from the
+formulas above; f32 division done IEEE-exact):
+
+| | 128×128 | 256×256 | 512×512 | 1080×1920 |
+|---|---|---|---|---|
+| tx, ty | 4, 4 | 8, 8 | 16, 16 | 34, 60 |
+| n_x, n_y | 4, 4 | 5, 5 | 7, 7 | 12, 18 |
+| PPP_SCREEN | 0x7f007f | 0xff00ff | 0x1ff01ff | 0x77f0437 |
+| TE_SCREEN | 0x3003 | 0x7007 | 0xf00f | 0x3b021 |
+| TE_MTILE1/2 | 0x10100c | 0x14140f | 0x1c1c15 | 0x303024 / 0x484836 |
+| mtile stride | 16 | 25 | 49 | 216 |
+| ta+0x20 = 5M (f64[17]·4) | 80 | 125 | 245 | 1080 |
+| f32[8] | 0x40004 | 0x50005 | 0x70007 | 0xc0012 |
+| tan15/W, /H | 0x3b09309c | 0x3a89309c | 0x3a09309c | 0x3982138a, 0x391255fc |
+| tan60/W, /H | 0x3c5db3d9 | 0x3bddb3d9 | 0x3b5db3d9 | 0x3ad234f4, 0x3a6c7b92 |
+| 16W, 16H | 0x45000000 | 0x45800000 | 0x46000000 | 0x46870000, 0x46f00000 |
+
+Key consequence for the 128 experiments: **at 128×128 every one of
+TE_MTILE1/2, the stride, f32[8] and ta+0x20 keeps its 64×64 value** (only
+PPP_SCREEN, TE_SCREEN and the six floats change). The device runs that
+changed f32[8] to 0x80008 (8×8 macrotiles) were therefore *wrong* values,
+not a missing piece — n stays 4 up to tx = 4 (W ≤ 128), and only grows at
+256/512 **[static]**. The
+device's 16-entry mtile array at 128 matches stride = 16 ✓ **[device]**.
+The remaining unknowns of the size-dependent set: the region-header array
+size as a formula (the device saw a region row stride of 0xa0 = 32
+five-byte entries at 128 **[device]**; candidate `f(region columns,
+macrotile count)` — **unknown**), and `[ta+0x10]`/`[ta+0x138]` (80·M,
+128·M — consumers not traced) **[unknown]**.
+
+### 2. What the 3D side reads: the mtile array pointer (r64[16])
+
+- The useq/geometry register page is filled by kext 0x44704 (x1 = useq
+  page, x2 = the StartTA descriptor, itself filled from the TA object by
+  0x5f5d0). The R64 half: useq+0x30 = 0/0x100/0x200 by byte desc+0x850;
+  +0x38 = 0x1e3ce5081e3ce508; +0x40/+0x48 = desc+0xcf0/0xce0; +0x50 (q0)
+  = desc+0xd80 (tile mode \| log2 samples pair); +0x60 (q0) = desc+0xc48;
+  +0x70 = 1; +0x78 = desc+0xc08; **+0x80 = [desc+0xba8] & ~0x3**
+  **[static, kext 0x44704..0x44768]**.
+- useq+0x80 = R64[16] = device 0x16040. The device tag sweep showed
+  r64[16] is the only unknown-read register (read fault before the ring
+  consumer moves; r64[1..15], [17], [18] and the region headers never
+  read before the stall) **[device, frag8..11]**.
+- So: **yes — the TA-written mtile array (base+MTILE, written by the TA at
+  EOT) is all the 3D side reads of the size-dependent structures**; it is
+  handed over as a pointer through R64[16], sourced from TA-object field
+  +0xba8 (via the descriptor at +0xba8) **[static + device]**. The device
+  script sets it with `--r16-mtile` / `--sta 0x40=base+MTILE` **[device]**.
+- Corroborating copies: kext 0x1894 stores `[ta+0xb0]` → desc+0x7b0 and
+  `[ta+0x20]` → desc+0x7b8; kext 0x40b60..0x40b74 copies desc+0x7b0 →
+  (downstream)+0x80 and desc+0x810 → +0xe8, and desc+0x810 is a resource
+  GPU VA (vtable +0x98 call at 0x1990) **[static]**. desc+0x7b8 holds
+  ta+0x20 = 5·M unshifted; the device's f64[17] = 20 = (5·M) >> 2, so the
+  >>2 happens in the firmware's useq build **[hypothesis]** (A10's
+  ISP_RGN = 0x14 = 20 at its size matches).
+- The r32 half of the same fill: useq+0x3b4/+0x3b8 = rodata pair
+  {0x20000, 0x88} (kext `__TEXT+0x8f0`, TE_PSG + sample positions);
+  +0x3bc = (byte desc+0xcd2 << 3) \| byte desc+0xcd8 \| 0x2 \| (0x800 if
+  the +0x770/+0x774 words are set) (PPP_CTRL); +0x3c0 (q0) = desc+0xd90 =
+  {PPP_SCREEN, TE_SCREEN, TE_MTILE1, TE_MTILE2}; +0x3d0 = desc+0xda0 =
+  mtile stride **[static, kext 0x4476c..0x447cc]**. This is the device
+  r32[0..7] = 0x14c64-area block; device 64×64 values all match **[device]**.
+
+### 3. Tilebuffer output: what Apple's own programs do (ds-g10p corpus)
+
+The 94 ds-g10p objects each hold one small entry stub (the `__text`
+section is 6 bytes) plus the real body up to the metadata; the body ends
+at a `08 01` stop. Decoded with `tools/g10p_isa/disasm.py` + the local
+Apple table (all **[corpus]**):
+
+- **89__agc.background and 59__agc.eot are stop-only** (one `08 01`).
+  Already known **[corpus + device frag4/7]**: a stop-only ESL is a valid
+  background/EOT program.
+- **`agc.main.constant_program`** (05/06 + the `.cfg` variants 04/41/92)
+  are tiny kernels that load background/config words with the uniform-base
+  load (`load rX, duN, …`) and store them to **sequential uniform-register
+  slots** with the 4-byte family **a4495** (`42 … 10`: o1 = u-slot,
+  o2 = source register, o3 = 0x10 32-bit / 0x00 16-bit) and its 16-bit
+  sibling **a4496** (`02 … 10`). Example (05, function 1): load 1 word,
+  then a4495 u26 ← r1, a4496 u30 ← r2l, a4495 u28 ← r0, stop. This
+  confirms the ISA KB's "a4495 = store to uniform register" guess
+  (Addendum 12) **[corpus]**.
+- **65__agc.background (the background uber, ~170 KB)**: a preamble
+  repacks the background descriptor words (du0 offsets 49/4/6/…) into
+  uniform regs u8..u16, then a large exec-mask dispatch
+  (a826 `else_fcmp` / a628 `pop_exec` / a573 `jmp` / a2311 `if_icmp` on a
+  format key in r13). The per-render-target work is the pair
+  **a6223** (10-byte, o1 = 0x8000_0000_0000_mask \| flag with mask
+  1/3/7/15 = R/RG/RGB/RGBA at bits 7..10, flag 0x04 at bit 2; o2 = 0x4,
+  o3/o5 = registers) + `wait a` + **a4301** (6-byte, o1 = (hi<<4)\|lo with
+  lo ∈ {2,4,5,6,7,a}, hi ∈ {1,3,4,5,6,7,8,9,d,f} — a format/type pair).
+  Mesa's G11 comment ("background and fragment programs write with image
+  stores; the end of tile program does nothing") says this pair is the
+  **image store** path; a6223 vs a4301 as store vs per-format companion is
+  **[hypothesis]** (data flows into a6223's o3 register from the dispatch;
+  a4301 always follows its wait).
+- **01/34/47/64__agc.eot (the EOT uber, 46 KB, one function ending in a
+  single stop)**: **no 0x45-family store and no a6223 at all**. The body
+  is exec-mask dispatch over format keys (0x1a0..0x1b4, 2306..2314, …)
+  plus the 6-byte family **a2767** (`71 … 74`: o1 = 0x7, o2 = 16-bit
+  register, o3 = component index 0..15, high field = a per-format size
+  code: 0x280/0x480/0xa40/0x1080/0x1880/0x1a80), each guarded by
+  `if_icmp component == k`. 1428 a2767 in one kernel. Reading: the EOT
+  uber exists for per-component format conversion cases; **the plain
+  end-of-tile TIB→memory write is not a shader store** — it is the
+  fixed-function store configured by the image descriptor, consistent
+  with (a) A10, whose EOT is a PDS program pointing at an image
+  descriptor, and (b) Mesa G11: "The block store encoding is not known,
+  so background and fragment programs write with image stores and the end
+  of tile program does nothing" **[corpus + static + Mesa-G11 comment;
+  the a2767 = TIB access reading is hypothesis]**.
+
+**Image descriptor** (the store target's description): A10's EOT image
+descriptor at R13+0x58 = `fb05050a 00007e01 8000a000 80000000` (+ zero
+words): word 0/1 = format/dimension, words 2+3 = one 64-bit address field,
+encoded (VA >> 1) with bit 63 as a flag; the capture's 0x8000a000 =
+0x1_00014000 >> 1 (the render target), and a second, zero address caused
+the A10's harmless VA-0 write **[device + A10 KB, RENDER.md 627–650]**.
+G11's PBE descriptor (Mesa 4.4 `genxml` diff, 24 bytes) is laid out
+differently: Dimension 3b@0, Layout 2b@3, Channels 7b@5, Type 3b@12,
+swizzles 2b each @15–21, Width 14b@23 (−1), Height 14b@37 (−1), Samples
+2b@56, Mode 2b@59, Buffer 36b@64 (address >> 4), Level 4b@100; G11 word 0
+sits "a bit lower than on G13". The A10 words do **not** decode under the
+G11 positions (width would read 511 for a 128-wide target), so the G10P
+descriptor layout is neither exactly — **unknown**, to be taken from a
+G10P capture or AGXMetalA11's PBEStateEncoderGen5 (the G11 comment cites
+`PBEStateEncoderGen5<kAGXRevG11>::StateFields`, the same encoder family
+AGXMetalA11 ships) **[static/hypothesis]**.
+
+**Tilebuffer configuration, cross-checked:**
+
+- G10P device: r32[9] (0x11f70) = the tib word, expected
+  ⌈utile_w·utile_h·samples·sample_size_B / 2048⌉; ours is 0 and =2 was
+  device-tested inert (draw21) **[device]**.
+- G11 fragment block word 1 (Mesa 4.4 `agx_g11_encode_ppp`): the Counts
+  word with **bits 15..31 = the tilebuffer words the shader writes, set
+  all-ones (17 bits) whenever the shader has a tilebuffer**
+  (`agx_g11_tib_size_B` non-zero); presence word 0 = 0x180 (vs G10's
+  device-proven 0xc0, draw18); word 2 = USC words \| regs
+  (`(DIV_ROUND_UP(nr_gprs,16)&15)<<2`); word 3 = varyings table; word 4 =
+  CF binding count **[static, Mesa diff]**.
+- G11 `agx_usc_shader_g11_frag` (the LoadShader word): bytes per pixel in
+  8-byte units at 35:32 (= sample_size_B/8), tile layout at 31:26 (47 =
+  32×32, 63 = 32×16, 54 = 16×16), tile bytes in 256-byte units at 23:16,
+  "has tilebuffer" bit 8; sample_size_B = 0 without a tilebuffer; G11
+  tilebuffers are single-sampled **[static, Mesa diff]**.
+- G11 counts when the tilebuffer spills: textures += 2·rt_count,
+  samplers = 16 (RT descriptors are copied into the texture/sampler state;
+  G11 has no bindless) **[static, Mesa diff]**. G10P's analogue for our
+  stub (f32[9] = 0, no spill) is untested beyond draw21 **[unknown]**.
+
+### 4. Varyings for one vec4 (OUTSEL, counts, FS read) — short form
+
+- Vertex write side is solved and device-proven: `st_var rS, slot[, last]`
+  (KB §1a; 4-byte op, byte 0 = 0x01/0x81, bits 10–15 = 2·reg, bits 16–20 =
+  slot). One vec4 = four st_var ops, slots 0..3, w = 1.0 **[corpus +
+  device draw05/06]**.
+- PPP side for the same: OUTSEL block (header 0x20000) with
+  vertex-size/varying words; G11's OUTSEL word =
+  `uvs->osel.opaque[0] | fs_osel | bit16`, point size = (psiz word + 1) at
+  bits 31:24 (0 = not drawn), emitted as the 2-word block
+  `{bit17, osel}` **[static, Mesa diff]**. G10's exact OUTSEL encoding for
+  one vec4 beyond what draw04a already used (outsel vtxsize 4) —
+  **unknown**.
+- Varying counts (cmdbuf.xml "Varying Counts", 4 bytes): smooth/flat/
+  linear, 8 bits each at 0/8/16 **[static, Rogue-order]**; the G11
+  fragment block carries the varyings *table pointer* at word 3, and a
+  zeroed table changes nothing on G10 (draw19) **[device]**.
+- FS read side (iter/ldcf): **not decodable from ds-g10p** — its fragment
+  mains are 6–14-byte utility kernels (00 = mov16 + one 0x45 store to a
+  uniform-base pointer + stop; 03/14 = uniform-register shuffles). The
+  948-object iOS fragment corpus used in earlier sessions is not on this
+  machine any more. FS varying read encoding stays **unknown** (the
+  fragment job has never got past the macrotile walk on device, so this
+  is not the blocker).
+
+### 5. Ranked plan (what to try on device, in order)
+
+1. **128×128 with the correct, unchanged macrotile values** (they are
+   identical to 64×64 — §1): `--rt 128 --geom` plus the §1 PPP_SCREEN/
+   TE_SCREEN/f32[2:8] updates (now automatic via `--rt-apple 128,128`).
+   If the fragment job still shades only part, the blocker is the
+   3D-side macrotile walk config, not the geometry numbers.
+2. **r64[16] = base+MTILE from the start** (`--r16-mtile`): the only
+   pointer the 3D side dereferences pre-stall; make sure the TA's EOT
+   mtile output and R64[16] point at the same 0x10000 region
+   (16 mtile entries at 128 = stride 16 × 8-byte entries — compare the
+   device dump's `{k<<24 | 0x28·m, 0x08001700+row}` shape).
+3. **Region-header array size**: try sizing RGN from the device observation
+   (row stride 0xa0 = 32 entries × 5 B) scaled with n_x/n_y
+   (`(3·n + …)` candidates), not with tx/ty.
+4. **f64[17] = (5·M) >> 2 and [ta+0x10]/[ta+0x138] consumers**: trace
+   kext xrefs of ta+0x10/0x138 to see what eats 80·M / 128·M before
+   guessing values for them at 1080×1920.
+5. Only after the fragment job completes: EOT store to the image BO
+   (`--eot-store`, §D3) with the descriptor words from a real capture —
+   the A10 descriptor shape (addr >> 1, bit 63) with G10P format nibbles
+   from a4301's o1 corpus values is the first candidate.
+6. FS colour write (`--frag-prog 5`): first G10P image-store attempt =
+   the a6223 form (o1 = 0x8000_0000_0000_0f04 for RGBA, data in o3) —
+   a one-instruction kernel, device-probeable exactly like the 14L probes.
