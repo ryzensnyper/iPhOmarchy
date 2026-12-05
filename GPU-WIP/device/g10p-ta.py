@@ -125,6 +125,9 @@ def main():
     ap.add_argument('--topo', type=lambda x: int(x, 0), default=6, help='draw topology (Rogue PRIMITIVE_TOPOLOGY: 0 point, 1 line, 6 tri)')
     ap.add_argument('--split-cnt', type=lambda x: int(x, 0), default=0xaa, help='draw split count (Apple: point 0x200, line 0x100, tri 0xaa)')
     ap.add_argument('--r32', default='', help='TA regs32 overrides i=v,... (0 TE_PSG, 1 0x10130, 2 PPP_CTRL, 3 PPP_SCREEN, 4 TE_SCREEN, 5/6 TE_MTILE1/2, 7 0x14c80)')
+    ap.add_argument('--r64', default='', help='TA regs64 overrides i=v,... (0 0x10140, 1 0x14820, 2 region, 3 tail, 4 0x10148, 5 0x10138, 6/7 0x10110/18, 8 0x14c38, 9 0x14c30, 10 0x14c20)')
+    ap.add_argument('--unit-size', type=lambda x: int(x, 0), default=UNIT_SIZE, help='TA per-unit entry size field (<<1) (default %#x)' % UNIT_SIZE)
+    ap.add_argument('--unit-stride', type=lambda x: int(x, 0), default=UNIT_STRIDE, help='TA per-unit buffer stride (default %#x)' % UNIT_STRIDE)
     ap.add_argument('--frag-prog', type=int, default=0, help='with --ppp apple: fragment block {0xc0, 2, ESL|4*chunks, ESL hi, 0}; 1 = stop-only ESL (code+0x2800), 2 = ESL launching a store probe (A[sr0]=sr1+0x20 at buf+0xf4000, B[sr1]=sr0+0x20 at +0xf8000, lin_id at +0xfc000)')
     ap.add_argument('--frag-hdr', type=lambda x: int(x, 0), default=2, help='fragment block word 1 (default 2)')
     ap.add_argument('--frag-pres', type=lambda x: int(x, 0), default=0xc0, help='fragment block presence word (default 0xc0)')
@@ -255,8 +258,13 @@ def main():
         # kext 0x43f60: RT+0xf0 = tile mode 0x2000|0x8000 (32x32) | log2(samples),
         # RT+0xf8 = sample positions (8,8) -> 0x88
         regs64[4], regs64[5] = 0xa000, 0x88
+    for kv in (x for x in a.r64.split(',') if '=' in x):
+        i_, v_ = kv.split('=')
+        regs64[int(i_, 0)] = int(v_, 0)
+    if a.r64:
+        print('regs64: %s' % ' '.join('%#x' % w for w in regs64), flush=True)
     units = [0, 0, 0] if a.zero_units else \
-        [(base + UNITS + i * UNIT_STRIDE) | UNIT_SIZE << 1 | 1 for i in range(3)]
+        [(base + UNITS + i * a.unit_stride) | a.unit_size << 1 | 1 for i in range(3)]
     f32, f64 = [0] * 15, [0] * 19
     if a.frag_regs:
         f32[0] = 0 if a.progs else 0x00040004   # 0x15378: end-of-tile header (not ISP_MTILE_SIZE)

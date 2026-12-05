@@ -1064,3 +1064,162 @@ Still open (ranked):
    zero, everything is off-screen culled.
 3. `drawPrimitives` also calls `encodeISPPrimitiveType` and
    `encodeDirectDrawParameters` (not yet decoded).
+
+## Binning differential: A10 triangle vs A11 (offline, 2026-12-05)
+
+The A11 TA accepts the geometry job and the vertex shader runs once per
+vertex, but nothing reaches the tiler (region headers stay empty; draw08–
+draw11). This section puts the A10's hardware-proven triangle beside the
+A11 kext's own StartTA fill (kext `0x44704`) and the A11 firmware's register
+writes (`fw.dis` `0xe10e`), one register at a time. It is the offline half of
+the handback; the device half is `device/NEXT-TESTS.md`.
+
+Labels: **proven** = the value and its RGX address are read from Apple's code
+and agree with ours; **static** = address/derivation only; **hypothesis** =
+inference; **unknown** = not recoverable offline.
+
+Sources (addresses only, no Apple bytes):
+- A10: `~/gpu/tools/a10/kernel/bringup-driver-with-selftests.patch`
+  1476–1497 (`pvr_apple_geom_job_init`), 1904–1960 (`ta_job_init` /
+  `ta_job_triangle`), 2637–2665 (structs).
+- A11 kext: `g10p_exec.asm` `0x44704` (TA fill), `0x43f60` (render-target
+  math), `0x5f5d0` (TA object ← render target), `0x3f4c0` (TA object reset),
+  `0x23dc0..0x23e60` (render-target vtable fields).
+- A11 firmware: `fw.dis` `0xe10e` (StartTA writes, base `[0x8e128]`).
+
+### (a) R32: eight words, all Apple-exact
+
+The A11 StartTA array is **not** in the A10 struct's order: the firmware
+writes `R32[0..7]` to `0x14c88, 0x10130, 0x10120, 0x10128, 0x14c78,
+0x14c68, 0x14c70, 0x14c80`. Our eight values are the A10 self-test's eight
+values, placed so each lands on the register the A11 firmware writes; the
+A11 kext computes the same values for a 64×64/1-sample target at `0x43f60`
+(`screen_pixel_max` = `0x3f003f`, `te_screen` = `0x1001`, `te_mtile1/2` =
+`0x10100c`, `mtile_stride` = 16), and its two constants (`0x20000`, `0x88`)
+come from the rodata qword at `0xfffffffffe9f0330` (kext `0x44770`).
+
+| A10 field (RGX) | A10 self-test | A11 R32 → RGX | ours | Apple's A11 source | verdict |
+|---|---|---|---|---|---|
+| te_psg (0xc28) | 0x20000 | R32[0] → 0x14c88 | 0x20000 | rodata `0xfffffffffe9f0330` | proven |
+| r_c78 (0xc78) | 0x88 | R32[1] → 0x10130 | 0x88 | rodata `0xfffffffffe9f0330` | proven |
+| ppp_ctrl (0xc88) | 2 | R32[2] → 0x10120 | 2 | `2 \| byte[+0xcd2]<<3 \| byte[+0xcd8] \| (0x800 if +0x770/4 set)` (kext `0x4477c..0x447bc`) | proven for this descriptor: both bytes and both words are 0 |
+| screen_pixel_max (0xc98) | 0x3f003f | R32[3] → 0x10128 | 0x3f003f | RT+0x100, computed at `0x43f60` | proven |
+| te_screen (0xc18) | 0x1001 | R32[4] → 0x14c78 | 0x1001 | RT+0x104, `0x43f60` | proven |
+| te_mtile1 (0xc08) | 0x10100c | R32[5] → 0x14c68 | 0x10100c | RT+0x108, `0x43f60` | proven |
+| te_mtile2 (0xc10) | 0x10100c | R32[6] → 0x14c70 | 0x10100c | RT+0x10c, `0x43f60` | proven |
+| mtile_stride (0xc20) | 16 | R32[7] → 0x14c80 | 16 | RT+0x110, `0x43f60` | proven |
+
+`0x43f60` derives TE_MTILE from `(n<<18)|(n<<10)|(3n)` with n = tile count
+(4 for 64×64/32×32) using the shift pair at rodata `0xfffffffffe9f0310`
+(`(10,18)`) and `0xfffffffffe9f0318` (`(18,10)`). For this target it is
+exactly `0x10100c`, so R32[3..7] are not merely copied from the A10: they are
+what Apple's own A11 code computes. **The whole R32 side is ruled out as the
+reason primitives do not bin.**
+
+### (b) R64: eleven slots, six settled, five open
+
+A10 has 28 `regs64` words; A11 has 11 plus the per-unit entries. Four slots
+are proven, two are zero by construction, and five still have open
+provenance. The kext TA fill (`0x44704`) reads them from the TA object (x2),
+which is itself filled from the render target by `0x5f5d0` and reset by
+`0x3f4c0`.
+
+| A10 field (RGX) | A10 init / triangle | A11 R64 → RGX | ours (baseline) | Apple's A11 source | verdict |
+|---|---|---|---|---|---|
+| pds_ctrl (0xc90) | 0x640 / 0x1e3ce508 | R64[1] → 0x14820 | 0x1e3ce5081e3ce508 | constant `0x1e3ce5081e3ce508` (kext `0x44720..0x44730`) | proven |
+| rgn_header (0xc38) | rt+RGN | R64[2] → 0x14c98 | base+RGN | object+0xcf0 = RT region-header dev addr (kext `0x5f604`) | proven |
+| tail_ptrs (0xc40) | rt+TPC | R64[3] → 0x14ca0 | base+TAIL | object+0xce0 (kext `0x5f634`) | proven |
+| teaa (0xc00) | 0 | R64[0] → 0x10140 | 0 | 0 / 0x100 / 0x200 by object byte 0x850 (kext `0x44704..0x4471c`); 2 → 0 | proven **if** the descriptor halfword at `[x1+0x11]` is 2 (kext `0x5f598`); otherwise ours is wrong |
+| multi_sample_ctl (0xc80) | 0x88 | R64[4] → 0x10148, R64[5] → 0x10138 | 0xa000 / 0x88 (`--geom`) | RT+0xf0..+0xff: +0xf0/+0xf4 from vtable calls at `0x23e0c`/`0x23e2c`, +0xf8 from `0x23e4c` **but zeroed by `0x43f60` at `0x44068`** | **unknown**: which writer wins at draw time, and which u32 is tile mode vs sample positions, is not established |
+| ctx_state_base[0] (0x428) | 0x0003000524001002 / 0x10014e240 | none | — | absent | n/a |
+| ctx_state_base[1] (0xcc0) | 0x900 / 0x10014e040 | none | — | absent | n/a |
+| store task (0x438/0x440/0x448) | 3 words | none | — | absent | n/a |
+| resume task (0x450/0x458/0x460) | 3 words | none | — | absent | n/a |
+| vdm_ctx_state (0x470) | 0x640 | none | — | absent | n/a |
+| vdm_call_stack (0x418) | 0 / 0 | R64[9] → 0x14c30 | base+CSTACK | object+0xc08; the TA-object reset writes 0 at `0x3f4c0`, and no writer of +0xc08 in the TA object was found | **mismatch candidate**: Apple's field is 0, ours is a 0x8c000-offset pointer |
+| vdm_ctrl_stream_base (0x408) | rt+STREAM | R64[10] → 0x14c20 | base+STREAM | object+0xba8 & ~3 (kext `0x44760`) | likely proven (the source field is a dev addr) |
+| pds_state (0xf058..) | 4 words | none | — | absent | n/a |
+| cluster (0x11030) | 6 words | none | — | absent | n/a |
+| (new) | — | R64[6] → 0x10110 | 0 (or ctx ptr with `--ctx-bufs`) | object+0xc48 qword (kext `0x44748`); reset leaves +0xc48..+0xc57 zero | likely proven at 0; `--ctx-bufs` puts a pointer where Apple has 0 |
+| (new) | — | R64[7] → 0x10118 | 0 | object+0xc50 qword | likely proven at 0 |
+| (new) | — | R64[8] → 0x14c38 | 1 | constant 1 (kext `0x44754`) | proven |
+
+Why the reset argument holds: `0x3f4c0` stores `0` to +0xc08, `d1` (= 0,
+`movi v1.16b,#0` at `0x3f378`) to +0xc4c, and 0 to +0xc70; the object is
+allocated zeroed (`0x61aa0`, `0x12c8` bytes). So for a fresh TA object,
+`R64[6]=0`, `R64[7]=0`, `R64[9]=0`. Our baseline already has 0 for [6]/[7]
+but `base+CSTACK` for [9].
+
+**What the A10 needed that the A11 StartTA does not have.** The store/resume
+context tasks, 0x470, 0x428/0xcc0, the PDS state words and the cluster words
+have no A11 slot at all. They are therefore not the blocker: the A11 firmware
+either derives them or does not use them. That is a real simplification of
+the differential, not an omission.
+
+### (c) The per-unit entries (R64[11..13])
+
+The kext fills one entry per GPU unit (3 on the A11, from `[device+0x374]`,
+kext `0x447d0`): `entry = base + i*stride | size<<1 | 1`, where
+`base = object+0xc98` (a qword from x2[0]), `stride = object+0xca0`
+(x2[0x18]) and `size = object+0xca4` (x2[0x1c]) (kext `0x5fac8..0x5fad8`).
+The firmware writes `R64[11+i]` to RGX `0x11850` after `0x11000 = i`.
+
+Our script uses `base + 0x40000 + i*0x8000 | 1<<1 | 1` — i.e. it fixes the
+stride at 0x8000 and the size field at 1 (2 bytes). **The A10 self-test left
+its unit array zero**, so the size/stride have never been validated on
+hardware. The kext's `base/stride/size` come from a structure we have not
+traced to a store (x2 is the third argument of `0x5f5d0`, called
+indirectly), so the real values are **unknown** offline. If the TA uses
+`0x11850` as a per-unit buffer whose size bounds the primitive output, a
+2-byte size is a strong candidate for "the vertex runs but nothing is
+stored".
+
+### (d) The stream and vertex-output path (recap, not re-derived)
+
+The A10 stream (pvr-tri.c) is Rogue's: VDM_STATE `0x44002f80`, PDS_VS_CODE,
+four outputs/sizes, PPP varying, PDS_STATE `0x20020001`, PDS_DMA_DATA/CODE,
+VDM_STATE `0x48002f80`, PDS_VS_DATA, then PPP pds(6)/outsel(2)/isp(6)/
+viewport(9)/ctrl(3)/dbsc(2)/stream_out(4), INDEX_LIST, terminate,
+`0xc0000000`. The A11 replaces the PDS half with the ESL/`st_var` path: the
+VDM token is `{0x4800c040, 2, ESL|low6, outcount}` and the VS ends in
+`st_var` (`0x1901/0x8043`, `0x1101/0x8040`, `0x0901/0x8041`,
+`0x0181/0x8042`). The full decode is in the section "Vertex output and
+binning (offline RE, 2026-12-05)" above and in
+`HANDBACK-2026-12-05-vertex.md`; it stands.
+
+Two facts from that work matter here: Apple's `passthrough_vertex` (corpus
+02) is our `--vs0 3` kernel instruction for instruction except the loads'
+address source; and Apple's OUTSEL is 0 with no varying words for a
+position-only draw, which `--ppp apple` already emits. The device round
+draw08–draw11 tested that side (split blocks, OUTSEL 0, no varyings, point/
+line topologies, full-screen triangle, PPP_CTRL 0, TE_MTILE 1–3, R32
+permutations) with no binning, so the remaining differential is the register
+side above, not the stream shape.
+
+### (e) Ranked differential → the tests that can still change the outcome
+
+1. **R64[9] = 0** (Apple: object+0xc08, reset to 0; ours: `base+CSTACK`).
+   The VDM call-stack register is the only R64 slot where we knowingly pass
+   a non-Apple value. Test `--r64 9=0`.
+2. **R64[4]/[5] packing** (tile mode / sample positions). The A10 packs both
+   into one 0x88; the A11 splits them and the kext's own RT setup zeroes
+   +0xf8. Test the four plausible packings: `4=0xa000,5=0x88` (current),
+   `4=0x2000,5=0` (32×32, no sample word), `4=0x88,5=0xa000` (swapped), and
+   `4=0x2000,5=0x88`.
+3. **Per-unit size** (R64[11..13]). Test `--unit-size 0x4000` (a 0x8000-byte
+   unit) and `--unit-size 0x1000`, with `--unit-stride 0x8000` unchanged.
+4. **R64[0]** (teaa / sample mode). Test `--r64 0=0x100` and `0=0x200`; if
+   the descriptor byte 0x850 is not 2, Apple's value is one of these.
+5. **R64[6]/[7]**: already 0 in the baseline; do not use `--ctx-bufs` in a
+   binning run. No new test needed, but a `--r64 6=1,7=0` negative control
+   shows the slot is live.
+6. **R64[10]**: only if 1–5 fail; test `--r64 10=0` to see whether a zero
+   stream base changes the TA's behaviour (it should fault or stop, which is
+   itself informative).
+
+What is *not* on this list, because it is already proven: all eight R32
+words; R64[1], [2], [3], [8]; the region/tail/stream addresses; and the
+stream/VS shape. If the ranked tests above all leave the region headers
+empty, the next place to look is not a StartTA value but the VDM's
+primitive-list pointer and the UVS/output-store address the `st_var`s write
+to — i.e. the A11 equivalent of A10 PDS_VS_DATA/DOUTU — which is still open.
