@@ -133,15 +133,15 @@ Apple's value is unknown. This test repoints useq+0x0c at a scratch word
 inside the cmd page so we choose the value. Firmware VAs are
 `0xb0000000 + heap offset`; the geometry cmd page is heap `0x71000`
 (`HEAP_GEOM_FRAG 0x6c000` + `R_CMD 0x5000`), so `cmd+0x600` is fw VA
-`0xb00071600`.
+`0xb0071600`.
 
     sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
         --geom --r16-mtile --post-compute \
         --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
         --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple \
-        --sta 0x0c=0xb00071600 --cmd 0x600=0x5a5a5a5a
+        --sta 0x0c=0xb0071600 --cmd 0x600=0x5a5a5a5a
 
-Expected: `taj2: useq@0x0c=0xb00071600 cmd@0x600=0x5a5a5a5a`; the dmesg
+Expected: `taj2: useq@0x0c=0xb0071600 cmd@0x600=0x5a5a5a5a`; the dmesg
 `unit state` dump shows `+10: 5a5a5a5a` in the ran unit's record.
 
 - **Bins:** the record word matters (a per-unit output base/limit); sweep
@@ -184,7 +184,7 @@ the map in the KB section (b).
         --geom --r16-mtile --post-compute \
         --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
         --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple \
-        --cmd 0x474=1 --cmd 0x4c0=0x5a5a0000 --cmd 0x4c4=0x5a5a0004
+        --cmd 0x474=1,0x4c0=0x5a5a0000,0x4c4=0x5a5a0004
 
 Expected: `taj2: cmd@0x474=0x1 …`; the job either completes (the block path
 ran; the block registers are now known-live) or faults with a VA naming one

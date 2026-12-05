@@ -277,13 +277,15 @@ def main():
     for kv in (x for x in a.sta.split(',') if '=' in x):
         off, v_ = kv.split('=')
         off, v_ = int(off, 0), int(v_, 0)
-        assert 0 <= off <= 0xff8, 'useq offset out of range: %#x' % off
-        ovs.append((off | 1 << 63, v_ & 0xffffffff))
+        assert 0 <= off <= 0xff8 and not off & 3, 'useq offset out of range: %#x' % off
+        assert 0 <= v_ <= 0xffffffff, 'useq value is 32-bit: %#x' % v_
+        ovs.append((off | 1 << 63, v_))
     for kv in (x for x in a.cmd.split(',') if '=' in x):
         off, v_ = kv.split('=')
         off, v_ = int(off, 0), int(v_, 0)
-        assert 0 <= off <= 0xffc, 'cmd offset out of range: %#x' % off
-        ovs.append((off, v_ & 0xffffffff))
+        assert 0 <= off <= 0xffc and not off & 3, 'cmd offset out of range: %#x' % off
+        assert 0 <= v_ <= 0xffffffff, 'cmd value is 32-bit: %#x' % v_
+        ovs.append((off, v_))
     if ovs:
         print('taj2: %s' % ' '.join('%s@%#x=%#x' % ('useq' if o & 1 << 63 else 'cmd',
                                                     o & 0xffff, v) for o, v in ovs), flush=True)

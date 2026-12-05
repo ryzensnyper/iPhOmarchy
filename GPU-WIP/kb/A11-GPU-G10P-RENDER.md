@@ -1472,3 +1472,47 @@ ruled out in the differential section. If the sweep of 1–2 leaves the
 region headers empty, the remaining suspects are outside the StartTA
 command entirely: the vertex-output store address (the A11 equivalent of
 PDS_VS_DATA/DOUTU) and the VCE/vertex-heap table contents.
+
+## Device round draw13 (2026-12-05, fourth session): the StartTA fields, still no binning
+
+The run used the new DEBUG kernel module `debug/t8015-ta-fields` (TAJ2
+overrides plus a unit-state dump). I loaded it as a module on the running
+kernel, with matching vermagic and no reboot. There were 11 runs, no hangs,
+and the temperature stayed at 31.9 °C. All runs used the `--ppp apple`
+baseline.
+
+| run | change | result |
+|---|---|---|
+| 13-1 | none (TAJ1 through the new module) | as before: TA completes, VS 0 1 2, empty headers (regression OK) |
+| 13-2..4 | `--sta 0x24=0x3f / 1 / 2` (RGX 0x10208 low 6 bits) | identical to 13-1 |
+| 13-5..8 | `--sta 0x1c=1 / 2 / 0xff`, and `0x1c=1,0x24=0x3f` (RGX 0x10208 bits 15:8) | **TA times out (-110) with fault record 1.** RGX 0x17040 = `0x80017000b0N170d`, where N is the value written (01, 02). The VS never runs and the PM maps nothing. The GPU recovers and the post-render compute passes. |
+| 13-9 | `--sta 0x48=1` (1-sample flag) | identical to 13-1 |
+| 13-10 | `--sta 0x2c=1` (skip flag) | the TA is skipped (the headers are left as they were), exactly as decoded |
+| 13-11 | `--sta 0x0c=0xb0071600 --cmd 0x600=0x5a5a5a5a` (the unit-record word) | the tag lands in the unit-state record (`+14: 5a5a5a5a`). The TA completes and nothing bins. |
+
+What this shows:
+
+- **RGX 0x10208 bits 15:8 select the GPU MMU context for the TA.** The
+  value appears in the fault status word. Our page tables live in context
+  0, so our 0 is correct, and Apple's `[x20+0xdf4]` is its context id.
+  This rules the field out as the blocker.
+- Bits 5:0 of 0x10208, useq+0x48 and the unit-record word are inert. The
+  skip flag works as decoded.
+- T6 (the cmd+0x474 block path) was not run. Apple doesn't take that path
+  for a plain draw, and it would overwrite the VDM stream base (0x14c20).
+- The VS output slots were rechecked against Apple's `passthrough_vertex`.
+  Its loads put x in r2, y in r1 and z in r0, so slot 0/1/2/3 = x/y/z/w,
+  exactly as our `--vs0 3` does. (The wording in §1a, "from r0..r3", is
+  loose, but the slot mapping is right.)
+
+So every StartTA word and every TA register is now either Apple-exact or
+proven inert. The blocker is outside the StartTA command. These were never
+compared with Apple:
+
+- the rest of Apple's geometry microsequence (any entries before the 0x22,
+  and the 0x1f wait);
+- the context-level setup the firmware does outside the command (the A10 had
+  `TA_RTC_ADDR` and the context-state base, which have no A11 StartTA slot);
+- the tail-pointer cache (the A10 gave it 256 KiB with stride 1; ours is
+  0x8000 bytes, with no size or stride register found);
+- the contents Apple puts in the PM buffers (mlist, vheap table, free list).
