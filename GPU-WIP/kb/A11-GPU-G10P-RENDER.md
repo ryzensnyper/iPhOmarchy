@@ -3230,3 +3230,41 @@ device run is what ranks this route against the descriptor-free one.
   register decode; a 512 run with the fix is the discriminator.
 - FS varying read (iter/ldcf) encoding.
 
+
+## Handback-9 tests (draw56–63, device, 2026-12-06)
+
+TAJ2 module, recipe + `--rt-apple3`. No reboot. Four driver GPU resets
+(T3 ×3, T5); each recovered on the next load.
+
+| # | test | result |
+|---|---|---|
+| draw56 | T4 `--rt-apple3 128,128 --img 128,80,81` | **5202 px** = draw53 — `--rt-apple3` (TERMINATE0 0xc0003) is right |
+| draw57 | T3 `--rt-apple3 512,512 --img-big 512,512,80,81` | **fails**: the FS writes to VA 0x8_0001_c4c0 (MMU write fault, requester 0x11), and the script dies before the fragment readback; next compute job times out → driver reset |
+| draw57b | T3 with the zero-index register r8 → r4 | same; fault VA 0x8_0000_9140 |
+| draw57c | T3 with `addr(6, IMG)` moved to the program start | same; fault VA 0x8_0000_c440 |
+| draw58 | T5 256×128 `--img-big` | same failure (fault VA 0x8_0001_45c0) |
+| draw59 | T1 `--pbe-desc 512,512 --eot-pbe --pbe-capture --frag-bufs 4,5,6,7` | **fragment job −110**, MMU fault record (RGX 0x17040 `0x0a0000000c043a1d`), EOT probe all `deadbeef` |
+| draw59b | T1 with `--frag-bufs 16` | fragment job −110, no fault record |
+| draw59c | `--eot-pbe` without `--pbe-desc` (`--img 512`) | completes; the FS stores (3350 px, aliased); **the EOT probe still all `deadbeef`** |
+| draw60 | T6 1080×1920 full-screen triangle, `--frag-prog 2` | **completes**. FS hits in all 34 tile columns (sr0); EOT counter 352; region headers fill 4 pages (0x70000–0x73000 < 0x8000); free list used |
+
+T2 was not run: it carries the same fragment-word-4 descriptor as draw59.
+
+**Findings:**
+
+1. **Full-screen targets render.** 1080×1920 with `--rt-apple3` completes
+   with the fragment shader in every tile column. The region array fits
+   the script's 0x8000 buffer, so no kernel or buffer change was needed.
+2. **The `--img-big` store fails because the add of the image base reads
+   r6 as 0.** Every fault VA is 8·2³² + (y·W + x)·4 for an in-triangle
+   pixel, e.g. 0x9140 = (18·512 + 80)·4. So the FS runs, the offset is
+   right, and `iadd(6, 6, 2)` returned just the offset, without the
+   0x00400000 that `addr(6, IMG)` moved into r6. Moving the base load to
+   the program start doesn't help, so it isn't a hazard. The same `iadd`
+   works on the index and colour registers (r2/r3 with r0/r1/r5).
+   Unknown: the register/operand form for a 32-bit add into a store base.
+3. **A PBE descriptor in fragment block word 4 times out the fragment
+   job** (draw59/59b). Retire it. The real delivery path (EOT PDS, KB 9
+   §4.2) is still open.
+4. **The `--eot-pbe` EOT kernel stores nothing**, even when the job
+   completes (draw59c), while B1's `--eot-store` kernel did store.

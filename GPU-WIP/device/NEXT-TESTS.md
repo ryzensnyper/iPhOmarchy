@@ -1,3 +1,12 @@
+**STATUS 2026-12-06 (device, after handback 9; draw56–60): 1080×1920
+full-screen renders (FS in all 34 tile columns). `--rt-apple3` is
+right (128 = 5202 px). Failures:
+- `--img-big` faults (the iadd of the base reads r6 = 0);
+- a PBE descriptor in fragment word 4 gives fragment job −110;
+- the `--eot-pbe` kernel stores nothing.
+
+T2 was not run. Handover #10 is out.**
+
 **STATUS 2026-12-06 (ninth offline round, no device access): the KB has a
 new section "Real output and full-screen targets (offline, 2026-12-06,
 ninth session)". New script options, all additive: `--rt-apple3 W,H`

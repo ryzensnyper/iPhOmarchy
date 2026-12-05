@@ -717,7 +717,9 @@ def main():
             # r0 = x, r1 = y; r3 = colour = 0xff000000 + (y << 8) + x;
             # r2 = (y * W + x) * 4; the byte offset goes into the base low word
             # (the register store index is only 16 bits wide: draw55's wrap)
-            k = A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+            # the base pair is loaded first: draw56-57 read r6 = 0 when the add
+            # followed addr() directly (move -> ALU hazard)
+            k = A.addr(6, IMG) + A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
             k += A.mov(2, 0) + A.wait(2)
             for bit in bin(W)[2:]:
                 k += A.iadd(2, 2, 2) + A.wait(4)
@@ -731,10 +733,10 @@ def main():
             k += A.iadd(3, 3, 5) + A.wait(4)
             k += A.iadd(2, 2, 2) + A.wait(4)
             k += A.iadd(2, 2, 2) + A.wait(4)
-            k += A.addr(6, IMG) + A.wait(2)
             k += A.iadd(6, 6, 2) + A.wait(4)
-            k += A.mov(8, 0) + A.wait(2)
-            k += A.store32(3, 6, 8) + A.wait(2)
+            # r4 (not r8): the FS is allocated r0..r7 (chunks = 2); r8 hung draw56
+            k += A.mov(4, 0) + A.wait(2)
+            k += A.store32(3, 6, 4) + A.wait(2)
             print('image-big: %dx%d at %#x (%#x B), x = sr%d, y = sr%d, '
                   'byte offset added to the base low word' % (W, H, IMG, isz, XS, YS), flush=True)
         else:
