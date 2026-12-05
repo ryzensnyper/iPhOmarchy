@@ -2652,3 +2652,148 @@ they cannot show anything new, and they are the moderate-risk ones.
    64 — would explain the clip exactly, but G11 says utiles and Apple
    writes 0x40004 for 64×64); r64[8] in another encoding than
    height<<32|width (draw35 tried 0x8000000080).
+
+## The 3D macrotile walk (offline, 2026-12-05, eighth session)
+
+Offline only (no device access this round). Labels: **proven** = read out
+of Apple's code with addresses (and cross-checked against Apple's own
+upstream driver source on this machine); **static** = arithmetic/derivation
+only; **hypothesis** = inference; **unknown** = not recoverable offline.
+
+Sources: the kext `__TEXT_EXEC` (`agxg10p.asm`, cited `kext 0x…`) and its
+`__TEXT` rodata (`AGXG10P__TEXT.bin`, kext `__TEXT+0x…`); the firmware
+(`gfx.raw.dis`, cited `fw 0x…`); IMG's own upstream driver in
+`~/linux/drivers/gpu/drm/imagination/` (`pvr_hwrt.c`, the same arithmetic
+Apple's kext compiles to); the round-7 device logs (`draw36-43-logs/`); and
+`~/.cache/g10p-re/rogue_cr.xml` / `rogue_ipf.xml` (Rogue register and
+control-stream layouts).
+
+### 1. The corrected macrotile formulas (proven)
+
+**The round-7 n = 3 + ceil(tiles/4) was wrong.** Two independent sources
+agree on the real formula:
+
+- **The kext function at `0x43f60`** (`RT+0x40` = {W, H}, `RT+0x90/+0x94`
+  = tile sizes for the f=2 sample check, `RT+0x48` = samples). The SIMD
+  sequence `kext 0x43f70..0x44064` computes, per axis with `t` = tiles:
+  `v1 = (t + 31)`, `v3 = 3 + (v1 >> 5)`, `v4 = 3 + (v3 >> 2)`, then
+  `m = v4 & 0x07fffffc` — i.e. **`m = round_up(ceil(t/4), 4)`**. This is
+  exactly upstream `pvr_hwrt.c` `info.mtile_x[0] = round_up(DIV_ROUND_UP(
+  num_tiles_x, 4), 4)` (`~/linux/.../pvr_hwrt.c:274`).
+- **`ISP_MTILE_SIZE`** (device `f32[8]`, RGX `0x16038`, G11 `0xf18`) =
+  `m_x << 16 | m_y`, i.e. the macrotile **width in tiles** (`x` at bit 16,
+  `y` at bit 0) — `pvr_hwrt.c:94..126` (`ISP_MTILE_SIZE_X/Y_SHIFT` = 16/0).
+  At 64×64 it is `0x00040004` ✓ device.
+- **`TE_MTILE1`/`TE_MTILE2`** = `m<<18 | 2m<<9 | 3m` per axis
+  (`pvr_hwrt.c:321..327`; `2m<<9 == m<<10`). So the three fields are
+  `m, 2m, 3m`, **not** `n, n, 3n`.
+- **`mtile_stride`** (`r32[7]`, `0xc20`) = `m_x · m_y` (`pvr_hwrt.c:300`).
+
+Worked table (all **[proven]**, 32×32 tiles, 1 sample; device reproduces
+every 64/128/256/512 row):
+
+| | 64×64 | 128×128 | 256×256 | 512×512 | 1024×1024 | 1080×1920 |
+|---|---|---|---|---|---|---|
+| tiles x,y | 2,2 | 4,4 | 8,8 | 16,16 | 32,32 | 34,60 |
+| **m** x,y | **4,4** | **4,4** | **4,4** | **4,4** | **8,8** | **12,16** |
+| TE_MTILE1 (X) | 0x10100c | 0x10100c | 0x10100c | 0x10100c | 0x202018 | 0x303024 |
+| TE_MTILE2 (Y) | 0x10100c | 0x10100c | 0x10100c | 0x10100c | 0x202018 | 0x404030 |
+| stride `r32[7]` | 16 | 16 | 16 | 16 | 64 | 192 |
+| f32[8] `0x16038` | 0x40004 | 0x40004 | 0x40004 | 0x40004 | 0x80008 | 0xc0010 |
+| f64[17] `0x16048` | 0x14 | 0x14 | 0x14 | 0x14 | 0x50 | 0xf0 |
+
+**Consequences:**
+
+- **`m` stays 4 up to 16 tiles per axis (512 px)**, so the macrotile
+  registers at 128/256/512 are **identical to 64×64** — but the round-7
+  handback/script computed `n = 3 + ceil(tx/4)` = **5 at 256**, which is
+  not any Apple value (the device session's draw43a/b sent TE_MTILE
+  0x14140f, stride 25 and f32[8] 0x50005 / f64[17] 0x1f — all wrong
+  values). The KB §1 "128 invariant" was right, the 256 column was wrong.
+  `--rt-apple2` (this round) sends the correct values.
+- The **device's 64×64 clip is therefore not the macrotile count at
+  128** (m is 4, exactly as 64), which confirms the round-7 conclusion
+  that the clip is structural — but the 256 experiments sent **wrong**
+  values, so the "256 gives 0 px" result (draw43a/b) says nothing about
+  Apple's 256 configuration. This is the **first test to redo** (see
+  `device/NEXT-TESTS.md`).
+- The **region-header array** is laid out by the TA with **m² entries (a
+  row of m×m tiles per macrotile) at 0xa0-byte rows** when m=4 (device,
+  draw38–40: 32 five-byte entries = 0xa0 = 32×5; row stride 0xa0), and
+  **4m-byte rows** at m=5 in the wrong-value run (A1: 20 entries = 0x64).
+  The 0xa0 at m=4 is **round_up(4·m·5, …) to a power of two / 64-byte
+  line** — the exact alignment rule is **unknown**; it is the region-array
+  sizing unknown from round 7, still open. It does not gate the 64 clip
+  (m=4 gives the same array at 64 and 128, and only 128 clips).
+
+**The mtile array entry format (device + `rogue_ipf.xml`, partly [static]):**
+the PM writes 16 eight-byte entries (device, every run):
+
+    entry k word 0 = (k << 24) | (k·5·r32[7] / 2) & 0x7f        (last: | 0x80000000)
+    entry k word 1 = 0x08001700 + ((k·5·r32[7] / 2) >> 7)
+
+- **word 0 bits 24..31 = the macrotile index k** (0..15; the 16th entry
+  sets bit 31 = the end flag the round-7 handback named) **[device]**.
+- The **low 7 bits + word 1 - 0x1700 form a 15-bit byte offset into the
+  region-header store**: `offset = ((word1 - 0x1700) << 7) | (word0 &
+  0x7f)`. Entry k owns `k·5·r32[7] / 2` bytes = `5·r32[7]/2` bytes of
+  region headers — i.e. **8 header entries at r32[7] = 16** (8·5 = 40 =
+  5·16/2). So each macrotile's slice of the region array is **8 five-byte
+  entries**, and `5·r32[7]/2` bytes is that slice's byte stride. This
+  matches `rogue_ipf.xml` `CONTROL_STREAM` (`cs_link` bits 3..29, shift
+  7 = a VA) and the 5-byte `CONTROL_STREAM_LINK_SIPF2` entries the round-5
+  decode found **[static from Rogue + device arithmetic]**.
+- **0x17 in word 1** is the region-store VA the walk adds in 2-byte units
+  above the 0x1700 base — the `0x0800` high half is a tag/flag (unresolved;
+  `unknown`); the round-7 guess "0x08/0x17" is still only that
+  **[unknown]**.
+- **Why 16 entries always:** Apple's HWRT reserves **16 macrotiles** (4×4
+  preferred layout, `m <= 16` per axis) regardless of target size; `m`
+  only grows past 4 above 512 px (`pvr_hwrt.c` "16 macrotiles").
+  **[proven, pvr_hwrt.c:254..270]**
+
+### 2. Why the 3D side stops at one 64×64 block (status)
+
+The round-7 device facts (draw36–43) are unchanged: at 128 exactly the
+triangle part inside (0..63, 0..63) shades; single-tile triangles at tiles
+(3,0) and (1,3) shade 0; at 256 nothing. **What this round adds:**
+
+- **The macrotile registers are exonerated at 128 by Apple's own code**
+  (§1: m = 4 at 128, identical to 64). Since 128 still clips at 64 with
+  the exact Apple values, **neither TE_MTILE, nor the stride, nor
+  ISP_MTILE_SIZE, nor ISP_RGN is the 64 clip** — consistent with draw38.
+- **The 256 experiments are invalid** (wrong m = 5): they neither confirm
+  nor deny anything about 256. The corrected 256 run
+  (`--rt-apple2 256,256`) is the decisive test now.
+- **Candidate for the 64 clip, best first:**
+  1. **The region-header walk only visits macrotile 0.** [hypothesis] At
+     128 m=4 → one macrotile per axis is 4 tiles = 128 px, i.e. the whole
+     target is a single macrotile; the ISP should visit it once. If it
+     visits only the first 8-entry slice (tile row 0..1), only (0..63)
+     shades — matching exactly. The mtile entry's `k<<24` index and the
+     end-flag entry 15 are the knobs: the walk reads `k`, and a
+     mis-sized `ISP_RGN` (f64[17], dwords per region fetch) makes it stop
+     after the first slice. **Test:** `--f64 17=...` sweep around the
+     formula (20) AND the region-array size; plus the corrected 256 (4
+     macrotiles per axis = 4 slices should be visited).
+  2. **The PM macrotile list (+0xa0) has too few entries.** [hypothesis]
+     The TA writes the mlist (draw A2 dump: `0080c6fb …` 13 entries at
+     64). At 128 the number of mlist entries that describe *non-empty*
+     macrotiles may be wrong. **Test:** `--dump` and count mlist entries
+     vs the m² expected (16 at m=4).
+  3. **`ISP_MTILE_SIZE` zero-means-max semantics.** [proven register
+     text: "A value of zero corresponds to the maximum size"] If the walk
+     treats `0x40004` (4 tiles) as the *maximum* macrotile, it may clamp
+     the whole target to 4×4 tiles = 128 px at 64/128 — **but that would
+     render the full 128**, so it is not the clip. Retired as a clip
+     cause; kept as the reason m stays 4.
+  4. **The R32[8] encoding in 16-px units (round-7 handover's guess that
+     0x40004 = 64 px).** [retired] The register is `ISP_MTILE_SIZE` in
+     **tiles** (proven, §1); 0x40004 = 4 tiles × 32 px = 128 px of
+     macrotile *extent*, not 64. Not the clip.
+
+The single most informative test is the **corrected 256** (§3 of NEXT-TESTS):
+with m=4 at 256 there are 4 slices per axis = the whole target in 4
+macrotiles; if 256 then shades the whole triangle, the clip is a macrotile
+*count* seen at 128 only (i.e. the walk emits m_x·m_y = 16 tiles' worth but
+the ISP reads fewer slices), and the fix is the region-array stride.

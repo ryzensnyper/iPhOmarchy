@@ -128,6 +128,7 @@ def main():
     ap.add_argument('--post-compute', action='store_true', help='a checked compute job in this VM after the render (PM write-back lands)')
     ap.add_argument('--eot-store', nargs='?', const='flag', default=0, help='EOT program launches a store shader: bare flag stores 0x33333333 to out+0x100 (as before); W = store a pixel word per pixel (0xff000000|y<<8|x at index sr81<<sh+sr80) to the 1 MiB image BO at general+0x400000 (W*W*4 <= 1 MiB, checked; W a power of 2), save with --img-out')
     ap.add_argument('--rt-apple', default='', help='W,H: every size-dependent register from the kext formulas (kb "Render targets ... 2026-12-05" §1: PPP_SCREEN, TE_SCREEN, TE_MTILE1/2, stride, f32[8], f64[17], the six line floats with exact f32 division); --r32/--f32/--f64/--set still win; needs --frag-regs for the fragment side')
+    ap.add_argument('--rt-apple2', default='', help='W,H: the corrected macrotile values (kext 0x43f60 = upstream pvr_hwrt.c: mtile = round_up(ceil(tiles/4),4); TE_MTILE1/2 = m<<18|2m<<10|3m; f32[8] = m_x<<16|m_y; stride = m_x*m_y; f64[17] = (5*m_x*m_y)>>2) plus the same PPP_SCREEN/TE_SCREEN/floats as --rt-apple; applied after --rt-apple, loses to --r32/--f32/--f64/--set')
     ap.add_argument('--bg-store', action='store_true', help='background program launches a shader that stores 0x44444444 to buf+0xf0010')
     ap.add_argument('--set', default='', help='register overrides, e.g. f32:9=0x300,f64:7=0x300')
     ap.add_argument('--eot-sr', action='store_true', help='EOT shader: buf[0xe0000 + sr48*4] = sr0, buf[0xe8000 + sr48*4] = sr80')
@@ -301,6 +302,24 @@ def main():
         regs32[3], regs32[4] = (a.rt - 1) | (a.rt - 1) << 16, T_ | T_ << 12
         print('render target %dx%d: PPP_SCREEN %#x, TE_SCREEN %#x' % (a.rt, a.rt, regs32[3], regs32[4]), flush=True)
     rtv = None
+    if a.rt_apple2:
+        # --rt-apple2 r32 side: the macrotile values from the kext 43f60
+        # (this round's decode; equals upstream pvr_hwrt.c). mtile =
+        # round_up(ceil(tiles/4), 4) per axis. TE_MTILE1/2 = m<<18 | 2m<<9 |
+        # 3m (= m<<18 | m<<10 | 3m). Computed here so --r32 still wins.
+        Ws, Hs = (int(x, 0) for x in a.rt_apple2.split(','))
+        assert 1 <= Ws <= 16384 and 1 <= Hs <= 16384, 'W,H out of range'
+        tx, ty = -(-Ws // 32), -(-Hs // 32)
+        mx, my = (-(-tx // 4) + 3) & ~3, (-(-ty // 4) + 3) & ~3
+        regs32[3] = ((Hs - 1) << 16) | (Ws - 1)             # PPP_SCREEN
+        regs32[4] = ((ty - 1) << 12) | (tx - 1)             # TE_SCREEN
+        regs32[5] = (mx << 18) | ((2 * mx) << 9) | 3 * mx   # TE_MTILE1 (X)
+        regs32[6] = (my << 18) | ((2 * my) << 9) | 3 * my   # TE_MTILE2 (Y)
+        regs32[7] = mx * my                                 # mtile stride
+        print('rt-apple2 r32 %dx%d: tiles %dx%d mtile %dx%d PPP_SCREEN %#x TE_SCREEN %#x '
+              'TE_MTILE1 %#x TE_MTILE2 %#x stride %d'
+              % (Ws, Hs, tx, ty, mx, my, regs32[3], regs32[4], regs32[5], regs32[6],
+                 regs32[7]), flush=True)
     if a.rt_apple:
         # kb §1, kext 0x43f60: tx = ceil(W/32), n = 3 + ceil(tx/4) per axis
         Ws, Hs = (int(x, 0) for x in a.rt_apple.split(','))
@@ -401,6 +420,22 @@ def main():
             f64[17] = (5 * nx * ny) >> 2                     # 0x16048: ta+0x20 = 5*M, >> 2
             print('rt-apple floats: %s f32[8] %#x f64[17] %#x'
                   % (' '.join('%#x' % x for x in f32[2:8]), f32[8], f64[17]), flush=True)
+        if a.rt_apple2:
+            # f32[8] = mtile_x<<16 | mtile_y (ISP_MTILE_SIZE, in tiles);
+            # f64[17] = (5*M)>>2, M = mtile_x*mtile_y; the six floats.
+            # (r32 already set above, so --r32 wins; --f32/--f64 win below)
+            mx, my = (-(-tx // 4) + 3) & ~3, (-(-ty // 4) + 3) & ~3
+            f32[8] = (mx << 16) | my                         # 0x16038 ISP_MTILE_SIZE
+            f64[17] = (5 * mx * my) >> 2                     # 0x16048 ISP_RGN
+            w32 = struct.unpack('<I', struct.pack('<f', float(Ws)))[0]
+            h32 = struct.unpack('<I', struct.pack('<f', float(Hs)))[0]
+            f32[2:8] = [_f32_div(0x3e89309c, w32), _f32_div(0x3e89309c, h32),
+                        _f32_div(0x3fddb3d9, w32), _f32_div(0x3fddb3d9, h32),
+                        struct.unpack('<I', struct.pack('<f', float(Ws) * 16.0))[0],
+                        struct.unpack('<I', struct.pack('<f', float(Hs) * 16.0))[0]]
+            print('rt-apple2 f32[8] %#x f64[17] %#x floats %s'
+                  % (f32[8], f64[17], ' '.join('%#x' % x for x in f32[2:8])),
+                  flush=True)
         if a.bg_eot:
             ESL = 0x2000
             if a.bg_eot_ls:

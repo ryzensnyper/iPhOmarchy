@@ -146,6 +146,16 @@ VECTORS = [
         '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple',
         '--eot-store', '64']),
+    # eighth-session vectors: --rt-apple2 (the corrected macrotile formulas)
+    ('rt-apple2-256', [
+        '--frag-regs', '--geom', '--rt-apple2', '256,256', '--draw', '3',
+        '--ppp', 'apple']),
+    ('rt-apple2-1080', [
+        '--frag-regs', '--geom', '--rt-apple2', '1080,1920', '--draw', '3',
+        '--ppp', 'apple']),
+    ('rt-apple2-override', [
+        '--frag-regs', '--geom', '--rt-apple2', '1024,1024',
+        '--r32', '7=99', '--f32', '8=0x1234', '--draw', '3', '--ppp', 'apple']),
 ]
 
 
@@ -401,6 +411,51 @@ def s3d_check(script):
     return 0 if ok else 1
 
 
+R32_OFF, F32_OFF, F64_OFF = 8, 208, 272
+
+
+def rt_apple2_check(script):
+    """Check --rt-apple2's macrotile values against the kext 0x43f60 table."""
+    ok = True
+
+    def regs(argv):
+        _, _, rec = digest_vector(script, argv)
+        r32 = struct.unpack_from('<8I', rec, R32_OFF)
+        f32 = struct.unpack_from('<15I', rec, F32_OFF)
+        f64 = struct.unpack_from('<19Q', rec, F64_OFF)
+        return r32, f32, f64
+
+    base = ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple']
+    # (W, H, PPP_SCREEN, TE_SCREEN, TE_MTILE1, TE_MTILE2, stride, f32[8], f64[17])
+    table = [
+        (64, 64, 0x3f003f, 0x1001, 0x10100c, 0x10100c, 16, 0x40004, 20),
+        (128, 128, 0x7f007f, 0x3003, 0x10100c, 0x10100c, 16, 0x40004, 20),
+        (256, 256, 0xff00ff, 0x7007, 0x10100c, 0x10100c, 16, 0x40004, 20),
+        (512, 512, 0x1ff01ff, 0xf00f, 0x10100c, 0x10100c, 16, 0x40004, 20),
+        (1024, 1024, 0x3ff03ff, 0x1f01f, 0x202018, 0x202018, 64, 0x80008, 80),
+        (1080, 1920, 0x77f0437, 0x3b021, 0x303024, 0x404030, 192, 0xc0010, 240),
+    ]
+    for W, H, ppp, te, mt1, mt2, stride, msz, rgn in table:
+        r32, f32, f64 = regs(base + ['--rt-apple2', '%d,%d' % (W, H)])
+        got = (r32[3], r32[4], r32[5], r32[6], r32[7], f32[8], f64[17])
+        exp = (ppp, te, mt1, mt2, stride, msz, rgn)
+        if got != exp:
+            print('FAIL: --rt-apple2 %dx%d = %s, expected %s'
+                  % (W, H, ' '.join('%#x' % v for v in got),
+                     ' '.join('%#x' % v for v in exp)))
+            ok = False
+    # --r32/--f32 win over --rt-apple2 (applied later)
+    r32, f32, f64 = regs(base + ['--rt-apple2', '1024,1024',
+                                 '--r32', '7=99', '--f32', '8=0x1234'])
+    if (r32[7], f32[8]) != (99, 0x1234):
+        print('FAIL: overrides did not win over --rt-apple2: %#x/%#x'
+              % (r32[7], f32[8]))
+        ok = False
+    print('rt-apple2-check: %s (6 sizes match kext 0x43f60, overrides win)'
+          % ('ok' if ok else 'FAILED'))
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--script', default=DEFAULT_SCRIPT,
@@ -411,6 +466,8 @@ def main():
                     help='also check the --sta/--cmd (TAJ2) overrides')
     ap.add_argument('--s3d-check', action='store_true',
                     help='also check the --s3d (S3D2, fragment-command) overrides')
+    ap.add_argument('--rt-apple2-check', action='store_true',
+                    help='also check --rt-apple2 against the kext 0x43f60 table')
     a = ap.parse_args()
     if not os.path.exists(a.script):
         raise SystemExit('no such script: %s' % a.script)
@@ -433,6 +490,8 @@ def main():
         rc |= taj2_check(a.script)
     if a.s3d_check:
         rc |= s3d_check(a.script)
+    if a.rt_apple2_check:
+        rc |= rt_apple2_check(a.script)
     return rc
 
 
