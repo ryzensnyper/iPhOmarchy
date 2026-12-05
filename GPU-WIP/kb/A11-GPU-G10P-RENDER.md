@@ -1223,3 +1223,46 @@ stream/VS shape. If the ranked tests above all leave the region headers
 empty, the next place to look is not a StartTA value but the VDM's
 primitive-list pointer and the UVS/output-store address the `st_var`s write
 to — i.e. the A11 equivalent of A10 PDS_VS_DATA/DOUTU — which is still open.
+
+## Device round draw12 (2026-12-05, third session): the register differential, still no binning
+
+All nine non-hanging tests from the differential ran on one boot. There were
+no hangs and no faults, and the temperature held at 31.4 °C. Every run
+completed the TA, the fragment job, and the post-render compute (0x22222222).
+The VS ran for ids 0 1 2. The free-list stack changed by the usual 44 words,
+which is the PM's eager mapping, not primitives. The baseline was
+`... --ppp apple` (the command in NEXT-TESTS) plus:
+
+| run | change | TA dump vs 12a | binned? |
+|---|---|---|---|
+| 12a | `--r64 9=0` (VDM call stack 0, Apple's value) | (reference) | no |
+| 12b | `--r64 4=0x2000,5=0` | **mtile array layout changes** (entry step 0x28 → 0x50) | no |
+| 12c | `--r64 4=0x88,5=0xa000` | same change as 12b | no |
+| 12d | `--r64 4=0x2000,5=0x88` | same change as 12b | no |
+| 12e | `--unit-size 0x4000` | identical | no |
+| 12f | `--unit-size 0x1000` | identical | no |
+| 12g | `--r64 0=0x100` | **region header layout changes** (some 0x60/0x6000 entries become 0x20/0xb000) | no |
+| 12h | `--r64 0=0x200` | same kind of change as 12g | no |
+| 12i | `--r64 6=1,7=0` | identical | no |
+
+What this shows:
+
+- **R64[4] (0x10148) and R64[0] (0x10140) are live TA inputs.** The tiler
+  rewrites the macrotile array and the region headers according to them,
+  so the TA's region and macrotile initialisation runs and reads our
+  registers. The baseline values (0xa000, which matches fragment 0x10008,
+  and 0) give the layout that the fragment job already consumes correctly.
+- R64[9] = 0 (Apple's value), the per-unit size and R64[6]/[7] make no
+  visible difference.
+- **T6 (`--r64 10=0`) was skipped deliberately.** The stream base is
+  already proven, because the VDM fetches the VS state and the six PPP
+  blocks from it. A zero base would only add a fault and a hang risk.
+
+Conclusion: the StartTA register side is now as close to Apple's as the
+offline work can get it, and it is not the blocker. The tiler initialises
+its outputs but never inserts a primitive. That moves the search to the
+path between the VS and the TE: the vertex output store and the VCE (the
+vertex heap stays zero), the TA job-record fields that are not registers
+(flags that could disable rasterisation or binning), and a way to read
+where the primitives die (counters). See the offline handover of the same
+date.

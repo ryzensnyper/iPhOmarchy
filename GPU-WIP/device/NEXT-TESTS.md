@@ -1,5 +1,7 @@
 # NEXT-TESTS — binning a triangle on the A11 (TA), ranked
 
+**Status 2026-12-05 (third session): T1–T5 ran as draw12a–i. None binned and none hung. T6 was skipped deliberately (the stream base is already proven). R64[4] and R64[0] are live: they change the mtile and region layouts. See the KB section "Device round draw12".**
+
 Prepared 2026-12-05 from the offline differential in
 `kb/A11-GPU-G10P-RENDER.md` § "Binning differential: A10 triangle vs A11".
 The differential proves the eight StartTA R32 words and six of the eleven
