@@ -1,3 +1,10 @@
+**STATUS 2026-12-05 night (device, after handback 7): B1, B2, A2, A1, B3
+and C1 run (draw36–43), no hang. The 3D side renders only the top-left
+64×64 pixels at any target size — the TA bins correctly (row-major, 4n
+per row) and the formula registers are not the cause. A3/A4 skipped.
+See the KB "Handback-7 tests (draw36–43)". Handover #8 is out (the 3D
+macrotile walk).**
+
 **STATUS 2026-12-05 late (handover #7, offline round): the render-target
 geometry is derived (kext 0x43f60/0x43c88) and `--rt-apple W,H` programs
 every size-dependent register; the corpus store forms are decoded

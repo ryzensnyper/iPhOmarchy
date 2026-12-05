@@ -2594,3 +2594,61 @@ AGXMetalA11 ships) **[static/hypothesis]**.
 6. FS colour write (`--frag-prog 5`): first G10P image-store attempt =
    the a6223 form (o1 = 0x8000_0000_0000_0f04 for RGBA, data in o3) —
    a one-instruction kernel, device-probeable exactly like the 14L probes.
+
+## Handback-7 tests (draw36–43, device, 2026-12-05 late)
+
+All on the TAJ2 module, 64×64 recipe unless stated (`--f32 11=0x300`,
+PPP 0xc0, VS token 0x48004000, triangle (-0.8,-0.8)/(0.8,-0.8)/(0,0.8)).
+No hang, no reboot, every fragment job completed, post-render compute
+passed every time.
+
+| # | test | result |
+|---|---|---|
+| draw36 | B1 `--eot-store 64` | **EOT runs once per tile**: 4 words at pixels (0,0), (32,0), (0,32), (32,32) — inside the EOT program sr80/81 = the **tile origin**, not a pixel. The EOT is the per-tile flush hook, not a per-pixel shader. |
+| draw37 | B2 `--frag-prog 5` (a6223 RGBA image store) | job completes, **0 pixels** in the image BO, no MMU fault. a6223 does not write memory without a descriptor (or it writes the tilebuffer, which nothing flushes yet). |
+| draw38 | A2 `--rt 128 --rt-apple 128,128` | identical to draw32: **650 px, all inside x<64, y<64**. The formula values are exactly what draw32 already ran (n = 4 at 128), so the registers are exonerated at 128. |
+| draw39 | 128, tiny triangle in tile (3,0) (`--vs-pos 0.55,0.55;0.95,0.55;0.75,0.95`) | TA writes region entry **3**; 0 px shaded |
+| draw40 | 128, tiny triangle in tile (1,3) (`--vs-pos -0.45,-0.95;-0.05,-0.95;-0.25,-0.55`) | TA writes region entry **49**; 0 px shaded |
+| draw41 | B3 `--frag-prog 1 --eot-store 64` | same 4 EOT words as draw36 (`--eot-store W` replaces the EOT program, so this is not a fixed-function-store discriminator) |
+| draw42 | C1 `--vcounts 1,0` (plan's `1,0,0` is a typo: the option takes C32,C16) | varying-counts block `{0xc0000, 1, 0}` accepted, FS hits identical, no hang |
+| draw43a | A1 `--rt 256 --rt-apple 256,256` (TE_MTILE 0x14140f, stride 25, f32[8] 0x50005, f64[17] 31) | completes, **0 px** |
+| draw43b | A1 + `--r32 7=20 --f64 17=25` | completes, **0 px** |
+
+A3 (512) and A4 (1080×1920) were **not run**: with the 64×64 clip below
+they cannot show anything new, and they are the moderate-risk ones.
+
+**Findings:**
+
+1. **The 3D side renders only the top-left 64×64 pixels, at every target
+   size.** 128: shading is exactly the part of the triangle inside
+   (0..63, 0..63); single-tile triangles at tiles (3,0) and (1,3) shade
+   nothing; 256: the triangle does not touch (0..63, 0..63) and nothing
+   is shaded. The post-job snapshot of the 50 status registers is
+   identical at 64/128/256. Nothing in the kernel's 3D command template
+   or the script holds a 64-size constant (checked).
+2. **The TA's region-header layout is row-major, 4n entries per row**
+   (5-byte entries, entry = y·4n + x): at n = 4 tile (3,0) → entry 3,
+   tile (1,3) → entry 49, the big triangle → rows 0–3 cols 0–3; at
+   n = 5 (256) the big triangle's rows start at entries 3/23/43/63/83 =
+   a 20-entry row. So the TA does follow TE_MTILE n.
+3. **The TA writes the mtile array from r32[7] (0x14c80):** entry k =
+   `{k<<24 | (k·5·r32[7]/2) & 0x7f, 0x08001700 + ((k·5·r32[7]/2) >> 7)}`,
+   i.e. offsets in 2-byte units, 0x80 units per "row" step. r32[7] = 16 →
+   step 0x28 (80 bytes); 25 → 0x3e (124 bytes); 20 → 0x32 (100 bytes,
+   draw43b). Always 16 entries (last has bit 31), whatever the size.
+4. **At n = 5 the handback's stride n_x·n_y = 25 disagrees with the
+   TA's own row layout (4n = 20 entries = 100 bytes).** At n = 4 both
+   give 16, so the 64×64 evidence cannot separate them. Also note the
+   G11 kernel (`rn_tiling`) uses tpm = ALIGN(⌈tiles/4⌉, 4), which keeps
+   n = 4 up to 16 tiles (512 px), while the handback's G10 formula
+   gives n = 3 + ⌈tiles/4⌉ (5 at 256). Neither fixes the 64×64 clip.
+5. So the open question moved: **what makes the 3D walk stop at one
+   64×64 block?** Candidates, none device-tested yet: the macrotile walk
+   in the firmware's Start3D (fw side of 0x15378/0x15380 and the 0x10008
+   tile-mode word; how it turns the 16 mtile entries into tile
+   coordinates — the `0x08001700` second word and the `k<<24` byte are
+   undecoded); a tile-count/extent the 3D side reads from the PM slot or
+   the ISP state page; f32[8] = 0x40004 being in 16-px units (4 × 16 =
+   64 — would explain the clip exactly, but G11 says utiles and Apple
+   writes 0x40004 for 64×64); r64[8] in another encoding than
+   height<<32|width (draw35 tried 0x8000000080).
