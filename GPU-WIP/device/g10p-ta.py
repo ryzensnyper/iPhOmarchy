@@ -139,6 +139,10 @@ def main():
     ap.add_argument('--f64', default='', help='fragment (Start3D) regs64 overrides i=v,... applied last (0 0x10008 .. 17 0x16048, 18 0x10038)')
     ap.add_argument('--f32', default='', help='fragment (Start3D) regs32 overrides i=v,... applied last')
     ap.add_argument('--frag-ls-layout', type=lambda x: int(x, 0), default=None, help='with --frag-prog 2: G11-style fragment shader word: clear bit 8 and bits 16..35, set this tile layout code at bit 26 (G11: 47 = 32x32, 63 = 32x16, 54 = 16x16)')
+    ap.add_argument('--fs-sr', default='', help='with --frag-prog 3: the FS stores get_sr(N) for each listed N at [img + i*0x10000 + 4*sr51] (sr51 = pixel index in the tile)')
+    ap.add_argument('--img', default='', help='with --frag-prog 4: W,XSR,YSR[,SHIFT] - the FS writes 0xff000000 | y << 8 | x to a linear W-wide 32-bit image at the image BO, index (y << SHIFT) + x (W = 1 << SHIFT)')
+    ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
+    ap.add_argument('--img-out', default='', help='write the image BO (W x H 32-bit) to this file after the run')
     ap.add_argument('--frag-w3', type=lambda x: int(x, 0), default=None, help='with --frag-prog: fragment block word 3 (default ESL >> 32; G11: varying table USC address); -1 = a zeroed 0x40-byte table at code+0x2f00')
     ap.add_argument('--vcounts', default='', help='with --ppp apple: emit the G11 varying-counts PPP block {0xC0000, counts_32, counts_16} before the VS token (e.g. 0,0)')
     ap.add_argument('--scissor', action='store_true', help='with --frag-bufs 4,5: write a full-target G11-style scissor entry {max_x,min_x,max_y,min_y} u16s at f64[4] (entry 0; 8-byte entries)')
@@ -192,16 +196,16 @@ def main():
                 words += [o['ispa'], o['ispb'], 0]          # back ISPA/ISPB, DBSC
             if o['clip']:
                 hdr |= 1 << 10
-                words += [1, 1]                              # region clip: right 1, bottom 1 (tiles)
+                words += [a.rt // 32 - 1, a.rt // 32 - 1]    # region clip: right, bottom (tiles - 1)
             if o['vp']:
                 hdr |= 1 << 11
-                words += list(struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, -32.0, 0.0, 1.0)))
+                words += list(struct.unpack('<6I', struct.pack('<6f', a.rt / 2, a.rt / 2, a.rt / 2, -a.rt / 2, 0.0, 1.0)))
             words += [o['wclamp'], o['outsel']] + ([0, 0, 0] if o['vary'] else []) + [o['pppctrl'], 0x00040001, 0]
             blk = [hdr] + words
             if apple:
                 # AGXMetalA11 encodeAndEmitRenderState order: [fragment], OUTSEL, ISP, clip+vp,
                 # wclamp+ppp_ctrl, DBSC; one PPP_STATE_UPDATE per block; terminate after the draw
-                fv = struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, -32.0, 0.0, 1.0))
+                fv = struct.unpack('<6I', struct.pack('<6f', a.rt / 2, a.rt / 2, a.rt / 2, -a.rt / 2, 0.0, 1.0))
                 blks = []
                 if a.frag_prog:
                     fe = usc + 0x2800
@@ -214,7 +218,7 @@ def main():
                     blks.append([fp, fw1, fa & 0xffffffff, fa >> 32, fw4])
                 blks += [[0x20000, o['outsel'] if 'outsel' in a.ppp else 0],
                          [0x1f, o['ispctl'], o['ispa'], o['ispb'], o['ispa'], o['ispb']],
-                         [0xc00, 1, 1] + list(fv),
+                         [0xc00, a.rt // 32 - 1, a.rt // 32 - 1] + list(fv),
                          [0x210000, o['wclamp'], o['pppctrl']],
                          [0x20, o['dsc']]]
                 if a.vcounts:
@@ -268,6 +272,11 @@ def main():
     # A10 self-test 64x64 target: TE_PSG, 0xc78, PPP_CTRL, PPP_SCREEN, TE_SCREEN,
     # TE_MTILE1/2, macrotiles
     regs32 = [0x20000, 0x88, 2, 0x003f003f, 0x1001, 0x10100c, 0x10100c, 16]
+    assert a.rt % 32 == 0 and 32 <= a.rt <= 2048
+    if a.rt != 64:
+        T_ = a.rt // 32 - 1
+        regs32[3], regs32[4] = (a.rt - 1) | (a.rt - 1) << 16, T_ | T_ << 12
+        print('render target %dx%d: PPP_SCREEN %#x, TE_SCREEN %#x' % (a.rt, a.rt, regs32[3], regs32[4]), flush=True)
     for kv in (x for x in a.r32.split(',') if '=' in x):
         i_, v_ = kv.split('=')
         regs32[int(i_, 0)] = int(v_, 0)
@@ -334,6 +343,10 @@ def main():
             # line-rasterisation constants tan15/W, tan15/H, tan60/W, tan60/H, 16W, 16H
             f64[3] = 0x88                                    # 0x10018
             f32[2:8] = [0x3b89309c, 0x3b89309c, 0x3cddb3d9, 0x3cddb3d9, 0x44800000, 0x44800000]
+            if a.rt != 64:
+                import math
+                t15, t60 = math.tan(math.radians(15)) / a.rt, math.tan(math.radians(60)) / a.rt
+                f32[2:8] = list(struct.unpack('<6I', struct.pack('<6f', t15, t15, t60, t60, 16.0 * a.rt, 16.0 * a.rt)))
             f32[8] = 0x00040004                              # 0x16038: 4x4 macrotiles
             f64[17] = (4 * 4 * 5) >> 2                       # 0x16048: RT+0x20 >> 2 (A10 ISP_RGN 0x14)
         if a.bg_eot:
@@ -493,6 +506,41 @@ def main():
         ls = (ls & ~0xf0) | chunks << 4
         code.map[0:10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
+    if a.frag_prog in (3, 4):
+        # a separate 1 MiB image BO above the main buffer
+        IMG = gen + 0x400000
+        img = U.BO(dev, vm, IMG, 0x100000)
+        img.map[:] = b'\xef\xbe\xad\xde' * (0x100000 // 4)
+        FE, chunks = 0x2800, 2
+        if a.frag_prog == 3:
+            FSR = [int(x, 0) for x in a.fs_sr.split(',') if x]
+            assert 1 <= len(FSR) <= 16
+            k = A.get_sr(2, 51) + A.wait(4)
+            for i, sr in enumerate(FSR):
+                k += A.addr(4, IMG + i * 0x10000) + A.get_sr(0, sr) + A.wait(4) + A.store32(0, 4, 2) + A.wait(2)
+        else:
+            W, XS, YS, SH = (int(x, 0) for x in (a.img.split(',') + ['0'])[:4])
+            SH = SH or W.bit_length() - 1
+            assert W == 1 << SH and W * W * 4 <= 0x100000
+            # r0 = x, r1 = y; r3 = colour = 0xff000000 + (y << 8) + x; r2 = (y << SH) + x
+            k = A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+            k += A.iadd(2, 1, 1) + A.wait(4)
+            for _ in range(SH - 1):
+                k += A.iadd(2, 2, 2) + A.wait(4)
+            k += A.iadd(3, 1, 1) + A.wait(4)
+            for _ in range(7):
+                k += A.iadd(3, 3, 3) + A.wait(4)
+            k += A.iadd(2, 2, 0) + A.iadd(3, 3, 0) + A.mov(5, 0xff000000) + A.wait(4)
+            k += A.iadd(3, 3, 5) + A.wait(4)
+            k += A.addr(6, IMG) + A.wait(2) + A.store32(3, 6, 2) + A.wait(2)
+            print('image: %dx%d at %#x, x = sr%d, y = sr%d' % (W, W, IMG, XS, YS), flush=True)
+        k += A.end()
+        assert len(k) < 0x7c0, len(k)
+        code.map[FE + 0x40:FE + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + FE + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
+        code.map[FE:FE + 10] = struct.pack('<QH', ls, 0x0108)
+        print('fragment program %d: %d B at code+%#x' % (a.frag_prog, len(k), FE + 0x40), flush=True)
     if a.frag_prog == 1:
         code.map[0x2800:0x2802] = struct.pack('<H', 0x0108)
     elif a.frag_prog == 2:
@@ -665,6 +713,17 @@ def main():
         if a.vs0 == 3:
             w = struct.unpack_from('<64I', buf.map, 0xd8000)
             print('VS threads (sr80 stored): %s' % ' '.join(str(j) for j, x in enumerate(w) if x != 0xdeadbeef), flush=True)
+        if a.frag_prog == 3:
+            for i, sr in enumerate(FSR):
+                w = struct.unpack_from('<1024I', img.map, i * 0x10000)
+                hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('FS sr%d: %d px; %s' % (sr, len(hit), ' '.join('%d:%#x' % h for h in hit[:6] + hit[len(hit) // 2:len(hit) // 2 + 3] + hit[-3:])), flush=True)
+        if a.frag_prog == 4:
+            w = struct.unpack_from('<%dI' % (W * W), img.map, 0)
+            hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+            print('image: %d pixels written; first %s last %s' % (len(hit), ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]), ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
+            if a.img_out:
+                open(a.img_out, 'wb').write(bytes(img.map[:W * W * 4]))
         if a.frag_prog == 2:
             for nm, off in (('FS A[sr0] = sr1+0x20', 0xf4000), ('FS B[sr1] = sr0+0x20', 0xf8000), ('FS lin_id', 0xfc000)):
                 w = struct.unpack_from('<1024I', buf.map, off)

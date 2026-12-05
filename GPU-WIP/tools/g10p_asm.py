@@ -10,6 +10,7 @@ r0..r31 (Mesa numbering).
     load32(d, base, off) d = [base:base+1 + off * 4] (register offset), 8 bytes
     store32(s, base, off) [base:base+1 + off * 4] = s, 8 bytes
     iadd_imm(d, s, imm)  d = s + imm (imm 0..63), 6 bytes
+    iadd(d, s1, s2)      d = s1 + s2, 6 bytes
     add_shl1(d, s)       d = s + (s << 1), Apple's shift-add, 6 bytes
     wait(n=1)            n x 0x0038
     end()                8 waits + Apple's ending + stop
@@ -64,6 +65,11 @@ def iadd_imm(d, s, imm):
     if not 0 <= imm < 64:
         raise ValueError('immediate %d (0..63 only)' % imm)
     return _h(0x000e | (2 * _reg(d)) << 10, imm | (0x40 | 2 * _reg(s)) << 8, 0x0011)
+
+
+def iadd(d, s1, s2):
+    """d = s1 + s2 (registers; G10P.xml iadd, encoding as tools/g10p_isa/asm.py)."""
+    return _h(0x000e | (2 * _reg(d)) << 10, (0x40 | 2 * _reg(s1)) | (0x40 | 2 * _reg(s2)) << 8, 0x0011)
 
 
 def add_shl1(d, s):

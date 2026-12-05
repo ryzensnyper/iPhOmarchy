@@ -2248,3 +2248,66 @@ Reading:
 Next: the FS writes colour to the tilebuffer, and the EOT program stores
 the tile to a render target (the A10's "3584 clear + 512 triangle
 pixels" check). Then varyings, then Mesa.
+
+## FIRST VISIBLE TRIANGLE (2026-12-05, draw30–35): level 1
+
+A 64×64 GPU-rendered triangle shown on the phone's desktop. The A11 GPU
+does the vertex shading, binning, rasterisation and per-pixel fragment
+shading. Two shortcuts remain:
+- the FS stores its colour straight to a linear image in memory, without
+  the tilebuffer or an EOT store;
+- the CPU turns the image into a PNG, and Firefox shows it on the labwc
+  desktop.
+
+**Fragment special registers** (draw30, `--frag-prog 3 --fs-sr …`, small
+and full-screen triangles):
+
+| sr | value in the FS |
+|---|---|
+| 0 | tile column (0/1 at 64×64) |
+| 1, 2 | 0 here (tile row is 0 in these runs; sr1 = tile row is a hypothesis) |
+| 48 / 49 | pixel x / y **within the 32×32 tile** |
+| 51 | pixel index within the tile (y·32 + x) |
+| 52, 58 | 2-bit sample/quad lane pattern (0–3) |
+| 53 | pixel index / 4 (quad index) |
+| 59 | constant 4 |
+| **80 / 81** | **pixel x / y in the render target** (G13 thread_position_in_grid) |
+| 50, 56, 57, 82 | 0 |
+
+**The image path** (`--frag-prog 4 --img W,80,81`):
+- the FS computes `index = (y << log2 W) + x` with doubling `iadd`s;
+- it stores `0xff000000 | y << 8 | x` to a 1 MiB image BO at general
+  heap + 0x400000;
+- `--img-out` saves it.
+
+New assembler form: `iadd d, s1, s2` (register + register; encoding
+identical to `tools/g10p_isa/asm.py`). The 64×64 run wrote 1352 pixels
+over all four tiles, about the area of the (-0.8,-0.8)/(0.8,-0.8)/(0,0.8)
+triangle.
+
+**Display:** under the labwc desktop, `/dev/fb0` writes are invisible (the
+compositor owns KMS). `tools/g10p_img2png.py` makes a PNG, and opening it
+in a window works: `sudo -u tablet env WAYLAND_DISPLAY=wayland-0
+XDG_RUNTIME_DIR=/run/user/1000 firefox --new-window file:///tmp/gpu-show/index.html`.
+`device/g10p-blit.py` (fb0) works only on the text console.
+
+**Larger targets are not solved yet** (`--rt W` scales PPP_SCREEN,
+TE_SCREEN = tiles−1 per axis, the region clip, the viewport and the
+line-rasterisation floats):
+
+| run | W, change | shaded area |
+|---|---|---|
+| 32-128 | 128, nothing else | only x 0–63, y 0–63 (tiles (1,0)/(1,1) parts) |
+| 32-256 | 256 | nothing (fragment job completes) |
+| 33-3 / 34-2/3 | 128 + TE_MTILE1/2 = 0x202018 (n = W/16), ± f64[17]=80, ± R32[7]=32 | x 32–63, y 16–31 and 64–95: more, still partial |
+| 33-1 / 34-1 | 128 + TE_MTILE + f32[8]=0x80008 (± f64[17]=80) | back to the 64×64 pattern |
+| 33-2 | 128 + f32[8]=0x80008 alone | **fragment job -110** (recovers) |
+| 34-4 | R32[7]=32 alone | no change |
+| 35-1 | + f64[8]=0x8000000080 | no change |
+
+The dump at 128 shows the TA binning correctly. Non-empty region headers
+appear in several tile rows (the region row stride is 0xa0 = 32 five-byte
+entries), and the 16-entry mtile array is
+`{k << 24 | 0x28·m, 0x08001700 + row}`. The fragment side walks only some
+tiles, so the 3D-side tile walk (macrotile size, region layout, mtile
+array) needs Apple's exact size formulas. This is handover #7, item A.
