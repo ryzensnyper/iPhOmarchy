@@ -1,3 +1,5 @@
+**STATUS 2026-12-05 (draw28-29): THE FS RUNS.** `--f32 11=0x300` (0x15308 ISP_BGOBJVALS bit 8 = mask) launches the fragment shader for the binned triangle: 1024 hits for a full-screen tri, 496 (an exact triangle) for a small one. See the KB section "FIRST FRAGMENT SHADER LAUNCH". The tests below are history; next is colour output plus an EOT store to a render target.
+
 # NEXT-TESTS — the fragment shader launch, ranked (sixth offline round)
 
 Prepared 2026-12-05, after the sixth round's KB section "Fragment shader

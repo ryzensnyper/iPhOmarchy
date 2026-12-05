@@ -2208,3 +2208,43 @@ counts (device-tested), OUTSEL bit 16, the fragment presence 0xc0, the
 tib bits, the missing op-5/op-0xb tail entries (post-wait), and the
 Start3D useq words the handler never reads (+0x2c/+0x3c/+0x44/+0x4c/
 +0x50/+0x58..+0x60).
+
+## FIRST FRAGMENT SHADER LAUNCH (2026-12-05, draw28–29)
+
+**The FS runs for a binned triangle.** The fix is **0x15308 (f32[11],
+Rogue `ISP_BGOBJVALS`) bit 8 = `mask`**: the background object's mask
+value. With mask = 0, no pixel ever reaches fragment shading. Bit 9
+(`enablebgtag`) was already known as the bg-program enable. The A10 uses
+0x300 (both bits), and handback 6's T5 carried `--f32 11=0x300`.
+
+Base: `--frag-regs --frag-bufs 16 --bg-eot --progs --geom --r16-mtile
+--post-compute --vs0 3 --vdm-state 0x48004000,2,4 --frag-prog 2 --count
+--ppp apple` + `--f32 11=0x300` (or `0x100`). 10 runs, no hangs, 32.5 °C.
+
+| run | change | FS lin_id hits | bg / EOT |
+|---|---|---|---|
+| 28-1..5 | handback 6 T1–T4 (dump, `--draw 6`, small tri, `--s3d-flags 1`, `--f32 9=4`) | 0 | 2/2 (1/1 small tri) |
+| 28-6 | T5: scissor + vcounts + f64[7]/[8] + **f32[11]=0x300** | **1024** | bg 0, EOT 2 |
+| 29-1 | full-screen tri, `--f32 11=0x300` only | **1024** | bg 0, EOT 2 |
+| 29-2 | same, with rasterizer discard on (`0x4800c040`) | 0 | 1/1 |
+| 29-3 | tri (0,0),(1,0),(0,1), `--f32 11=0x300` | **496** = 0+1+…+31, a triangle: row y has y pixels (indices 32, 64–65, 96–98, …) | 1/1 |
+| 29-4 | full-screen, `--f32 11=0x100` (mask only) | **1024** | bg 0, EOT 2 |
+
+Reading:
+- The FS shades exactly the covered pixels of a 32×32 tile. sr51 (the
+  `lin_id` probe) is the pixel index in the tile.
+- **Hidden-surface removal works:** the background program is skipped on
+  tiles the opaque full-screen triangle covers completely, and still runs
+  on the partly covered tile of the small triangle.
+- The handback-6 decode (0x14658/0x14610 = 0 on Apple's side,
+  `--s3d-flags`, tib) was right that those were not the gate. T6 (S3D2)
+  is unneeded and was not run.
+
+**The G10 fragment recipe so far:** the PPP blocks of `--ppp apple`
+(fragment block presence 0xc0), VS token 0x48004000 (discard off), and
+3D register **0x15308 = 0x300** (mask + bg tag). TA 0x10140 and 3D
+0x10038 must match (0/0).
+
+Next: the FS writes colour to the tilebuffer, and the EOT program stores
+the tile to a render target (the A10's "3584 clear + 512 triangle
+pixels" check). Then varyings, then Mesa.
