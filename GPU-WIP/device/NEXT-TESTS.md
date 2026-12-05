@@ -48,7 +48,10 @@ hits); **draw17–23**: OUTSEL bit 16 (inert), fragment presence 0x180
 (fragment job times out; **0x10038 must match the TA's 0x10140**; 0/0 is
 consistent), `--f32 9=2` and `--f64 17=0x100000014` (no change),
 `--frag-ls-layout` 47/54 and `--frag-hdr 0` (no change), `--count` (bg/EOT
-run on 2 tiles with binning — the FS never launches).
+run on 2 tiles with binning — the FS never launches); **draw24–27**: T1–T5
+and M1 of this file (all 0 hits; `--f32 13=1` and `--f32 14=1` time the
+fragment job out; PB +0c is a tiler-written constant, +10 is our control
+word), scissor array + control 0x10000/0x50000 (no change).
 
 ---
 

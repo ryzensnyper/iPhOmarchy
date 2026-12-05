@@ -1895,3 +1895,52 @@ G11, the control/face/stencil constants, the terminate block, the VS
 token, the region-header/control-stream *format* (Rogue SIPF2 on both
 chips), and the 3D registers already proven live (f64[0..3], [10], [16],
 [17], f32[8], f64[18]↔TA R64[0]).
+
+### Handback-5 tests T1–T5, M1 and follow-ups (draw24–27, device, 2026-12-05)
+
+Base: `--frag-regs --bg-eot --progs --geom --r16-mtile --post-compute
+--vs0 3 --vs-pos -1.0,-1.0;3.0,-1.0;-1.0,3.0 --draw 3 --vdm-state
+0x48004000,2,4 --frag-prog 2 --count`. 14 runs, none hung, 32.1–32.2 °C.
+**The FS probe stays at 0 hits in every run.** bg/EOT run on 2 tiles
+whenever the fragment job completes.
+
+| run | change | result |
+|---|---|---|
+| T1 | `--frag-bufs 4,5 --scissor` | no change |
+| T2 | `--vcounts 0,0` | no change (the PB is unchanged too) |
+| T3 | `--f64 7=0xc000,8=0x400000000040 --f32 13=1` | **fragment job -110** (recovers) |
+| 25-1/2 | `--f64 7=0xc000` / `--f64 8=0x400000000040` alone | inert |
+| 25-3 | `--f32 13=1` (0x14658) alone | **fragment job -110**: this is the culprit in T3 |
+| 26-3 | `--f32 14=1` (0x14610) | **fragment job -110** too |
+| T4 | `--frag-hdr 0xffff8002` | no change. PB word 0 follows it (`ffff8002`) |
+| T5 | T1+T2+T3 | -110 (from f32[13]) |
+| 27-1..3 | `--scissor` + ispctl 0x10000 (G11: scissor enable always) / 0x50000 / + vcounts | no change |
+
+**M1 (the ISP state page's "second control word") is resolved:**
+
+| ispctl sent | PB +0c | PB +10 | PB +14 | PB +18 | PB +1c |
+|---|---|---|---|---|---|
+| 0x40000 | 00040000 | 00040000 | 002e0f00 | 0e000000 | 0 |
+| 0x10000 | 00040000 | **00010000** | 002e0f00 | **0** | 0 |
+| 0x50000 | 00040000 | 00050000 | 002e0f00 | 0e000000 | 0 |
+| 0 | 00040000 | **0** | 002e0f00 | 0 | 00180080 (the run moves up one word) |
+
+- +10 is **our** control word.
+- **+0c is a fixed `0x40000` that the tiler writes itself.** We send no
+  such word; its source is open, possibly a TA register or a
+  state-header flag.
+- The stencil word is stored only when control bit 18 is set (G13: stencil
+  test enable), so the ISP state record has variable length.
+
+**Face word decoded:** G11 (mesa#44 `hk_g11_flush_ppp_state`) packs the
+face as stencil ref 7:0, line width 15:8, **depth compare 19:17**, shader
+writes depth 20, depth write off 21, pass type 26:24, object type 31:28.
+That is the Rogue ISPA layout, not G13's (depth function 26:24). Our
+`0x002e0f00` = line width 0x0f, compare 7 = **ALWAYS**, depth write off,
+opaque, triangle: exactly what G11 emits with no depth buffer. The face
+and stencil words are therefore not the blocker.
+
+**Live 3D registers found:** 0x14658 (f32[13]) and 0x14610 (f32[14]) are
+read by the fragment path. Nonzero values make it wait forever, like
+0x10038 did until it matched the TA's 0x10140. They may be a sync pair
+with a TA-side or firmware counterpart.
