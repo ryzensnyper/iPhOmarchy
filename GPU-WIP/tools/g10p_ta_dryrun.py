@@ -111,6 +111,19 @@ VECTORS = [
         '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
         '--scissor', '--ppp', 'apple,dsc=0']),
+    # S3D2 vectors (sixth session): fragment-command overrides
+    ('s3d-override', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--s3d', '0x748=1,0x850=0x11223344']),
+    ('s3d-useq', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--s3d', '0x8000000000000030=0x3f,0x8000000000000088=2']),
 ]
 
 
@@ -314,6 +327,56 @@ def taj2_check(script):
     return 0 if ok else 1
 
 
+def s3d_check(script):
+    """Check that --s3d changes only the intended bytes of the record."""
+    ok = True
+    base = ['--geom', '--draw', '3', '--ppp', 'apple']
+
+    def record(argv):
+        _, _, rec = digest_vector(script, argv)
+        return rec
+
+    r0 = record(base)
+    # the fragment-command tail: cmd page 0x748 (restore-block word 0) +
+    # 0x850 (block +0x108), useq page 0x30 (Start3D +0x2c) and 0x88
+    # (Finalize3D +0x10); useq offsets carry bit 63
+    pairs = [(0x748, 1), (0x850, 0x11223344), (0x30 | 1 << 63, 0x3f),
+             (0x88 | 1 << 63, 2)]
+    r1 = record(base + ['--s3d', ','.join('%#x=%#x' % p for p in
+                                          [(0x748, 1), (0x850, 0x11223344),
+                                           (0x8000000000000030, 0x3f),
+                                           (0x8000000000000088, 2)])])
+    if len(r1) != 448 + 8 + len(pairs) * 16:
+        print('FAIL: --s3d record length %d, expected %d'
+              % (len(r1), 448 + 8 + len(pairs) * 16))
+        ok = False
+    elif struct.unpack_from('<I', r1, 0)[0] != 0x32443353:
+        print('FAIL: --s3d did not set the S3D2 magic')
+        ok = False
+    elif r1[4:448] != r0[4:448]:
+        print('FAIL: --s3d changed the 448-byte TAJ1 body')
+        ok = False
+    else:
+        n, res = struct.unpack_from('<II', r1, 448)
+        tail = struct.unpack_from('<%dQ' % (2 * n), r1, 456)
+        if (n, res) != (len(pairs), 0) or \
+                list(tail) != [w for p in pairs for w in p]:
+            print('FAIL: --s3d tail is %r, expected %r' % (tail, pairs))
+            ok = False
+
+    # --sta and --s3d must refuse to combine
+    try:
+        record(base + ['--sta', '0x2c=1', '--s3d', '0x748=1'])
+        print('FAIL: --sta + --s3d did not assert')
+        ok = False
+    except AssertionError:
+        pass
+
+    print('s3d-check: %s (body identical, magic S3D2, tail as requested)'
+          % ('ok' if ok else 'FAILED'))
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--script', default=DEFAULT_SCRIPT,
@@ -322,6 +385,8 @@ def main():
                     help='also check the --r64 and --unit-size overrides')
     ap.add_argument('--taj2-check', action='store_true',
                     help='also check the --sta/--cmd (TAJ2) overrides')
+    ap.add_argument('--s3d-check', action='store_true',
+                    help='also check the --s3d (S3D2, fragment-command) overrides')
     a = ap.parse_args()
     if not os.path.exists(a.script):
         raise SystemExit('no such script: %s' % a.script)
@@ -342,6 +407,8 @@ def main():
         rc |= r64_check(a.script)
     if a.taj2_check:
         rc |= taj2_check(a.script)
+    if a.s3d_check:
+        rc |= s3d_check(a.script)
     return rc
 
 

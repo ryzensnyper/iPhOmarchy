@@ -130,6 +130,8 @@ def main():
                     help='StartTA/useq overrides off=v,... (32-bit; useq page 0x000..0xff8: StartTA entry +0x00..+0x5c, wait +0x60, FinalizeTA +0x64); e.g. --sta 0x1c=1,0x24=0x3f')
     ap.add_argument('--cmd', default='',
                     help='TA command overrides off=v,... (32-bit; cmd page 0x000..0xffc: +0x474 block the fw StartTA handler branches on); e.g. --cmd 0x474=1,0x4c0=0x5a5a0000')
+    ap.add_argument('--s3d', default='',
+                    help='Start3D (fragment) command/useq overrides off=v,... (S3D2 record; same page encoding as --sta/--cmd but applied to the fragment job: useq page 0x000..0xff8 = Start3D +0x00..+0x74, wait, Finalize3D; cmd page = the fragment command page, e.g. the cmd+0x748 context-restore block); not combinable with --sta/--cmd')
     ap.add_argument('--unit-size', type=lambda x: int(x, 0), default=UNIT_SIZE, help='TA per-unit entry size field (<<1) (default %#x)' % UNIT_SIZE)
     ap.add_argument('--unit-stride', type=lambda x: int(x, 0), default=UNIT_STRIDE, help='TA per-unit buffer stride (default %#x)' % UNIT_STRIDE)
     ap.add_argument('--frag-prog', type=int, default=0, help='with --ppp apple: fragment block {0xc0, 2, ESL|4*chunks, ESL hi, 0}; 1 = stop-only ESL (code+0x2800), 2 = ESL launching a store probe (A[sr0]=sr1+0x20 at buf+0xf4000, B[sr1]=sr0+0x20 at +0xf8000, lin_id at +0xfc000)')
@@ -302,9 +304,23 @@ def main():
         assert 0 <= off <= 0xffc and not off & 3, 'cmd offset out of range: %#x' % off
         assert 0 <= v_ <= 0xffffffff, 'cmd value is 32-bit: %#x' % v_
         ovs.append((off, v_))
+    sovs = []
+    for kv in (x for x in a.s3d.split(',') if '=' in x):
+        off, v_ = kv.split('=')
+        off, v_ = int(off, 0), int(v_, 0)
+        if off & 1 << 63:
+            assert 0 <= (off & 0xffff) <= 0xff8 and not off & 3, 's3d useq offset out of range: %#x' % off
+        else:
+            assert 0 <= off <= 0xffc and not off & 3, 's3d cmd offset out of range: %#x' % off
+        assert 0 <= v_ <= 0xffffffff, 's3d value is 32-bit: %#x' % v_
+        sovs.append((off, v_))
+    assert not (ovs and sovs), 'the record carries one override tail: use --sta/--cmd or --s3d'
     if ovs:
         print('taj2: %s' % ' '.join('%s@%#x=%#x' % ('useq' if o & 1 << 63 else 'cmd',
                                                     o & 0xffff, v) for o, v in ovs), flush=True)
+    if sovs:
+        print('s3d2: %s' % ' '.join('%s@%#x=%#x' % ('useq' if o & 1 << 63 else 'cmd',
+                                                    o & 0xffff, v) for o, v in sovs), flush=True)
     units = [0, 0, 0] if a.zero_units else \
         [(base + UNITS + i * a.unit_stride) | a.unit_size << 1 | 1 for i in range(3)]
     f32, f64 = [0] * 15, [0] * 19
@@ -570,16 +586,18 @@ def main():
             arr[int(i_, 0)] = int(v_, 0)
         if spec:
             print('%s: %s' % (name, ' '.join('%#x' % w for w in arr)), flush=True)
-    rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154 if not ovs else 0x324a4154,
+    rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q',
+                      0x32443353 if sovs else (0x324a4154 if ovs else 0x314a4154),
                       flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,
                       base + STACK if pages else 0, pages, 0, base + FL38, base + FL58,
                       *f32, 0, *f64, *funits)
     assert len(rec) == 448
-    if ovs:
-        rec += struct.pack('<II', len(ovs), 0)
-        for o, v in ovs:
-            rec += struct.pack('<QQ', o, v)
+    for tail in (ovs, sovs):
+        if tail:
+            rec += struct.pack('<II', len(tail), 0)
+            for o, v in tail:
+                rec += struct.pack('<QQ', o, v)
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
     fd = os.open(f, os.O_WRONLY)
     try:

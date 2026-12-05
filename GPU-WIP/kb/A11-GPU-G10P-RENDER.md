@@ -1944,3 +1944,267 @@ and stencil words are therefore not the blocker.
 read by the fragment path. Nonzero values make it wait forever, like
 0x10038 did until it matched the TA's 0x10140. They may be a sync pair
 with a TA-side or firmware counterpart.
+
+## Fragment shader launch (offline, 2026-12-05, sixth session)
+
+Apple-exact Start3D: every fragment register, the whole Start3D command and
+useq, the PB +0x0c writer, and the A10 cross-check. Labels as before:
+**proven** = read out of Apple's code on both sides with addresses;
+**static** = derivation/address only; **hypothesis**; **unknown**.
+
+Sources: the kext `__TEXT_EXEC` disassembly (`g10p_exec.asm`, AArch64) —
+the 3D submit `0x40308..0x4065c`, the 3D register fill `0x409bc..0x40c34`
+(reached through a vtable, no `bl` in the linear stream), the 0x26/0x27
+fill `0x406b8..0x40b8` + `0x40c38..`, the object init/reset `0x1200..`,
+`0x7d0..`, `0x8d0..` (cmd+0x748 = 0 at `0x8f8`), the render-command
+intake `0x1200..0x1a00` (per-field setters), the context buffer carve
+`0x167c0..0x168a0`; the firmware `gfx-t8015.bin` — Start3D handler
+`0xe756` (opcode table entry 0x24), the cmd+0x748 restore helper
+`0x10c26`, the firmware ISP-control-word builder `0x5650..0x56d6`.
+Tooling: the linear `gfx.raw.dis` desyncs on literal pools and on
+`pld`/`movw`/`movt` (llvm prints them without `.w`); new
+`tools/thumbsweep.py` is a recursive-descent Thumb sweep that derives
+instruction width from the encoding itself (bits 15:13 all set and 12:11
+not both clear = 32-bit) and follows branch targets, so handler decodes
+are exact. Thumb PC reads as insn+4 for every branch/cbz target.
+
+### (a) Apple-exact Start3D — every fragment register
+
+**The firmware write map (proven, fw 0xe756).** Start3D's R32 array
+(useq +0x04 → cmd+0x3b0, 15 words) and R64 array (useq +0x08 → cmd+0x68)
+are written **as 64-bit register pairs**: every R64 slot i stores two
+words, `RGX+lo` and `RGX+lo+4`. The full map (low words = the KB's old
+line, now with the high halves):
+
+- R32[0..14] → 0x15378, 0x15380, 0x15120, 0x15128, 0x15130, 0x15138,
+  0x15140, 0x15148, 0x16038, 0x11f70, 0x15300, 0x15308, 0x15358,
+  0x14658, 0x14610 (32-bit registers, one word each; fw `0xe834..0xe89c`).
+- R64[0..18] → pairs {0x10008/0x1000c}, {0x15368/0x1536c},
+  {0x15370/0x15374}, {0x10018/0x1001c}, {0x15108/0x1510c},
+  {0x15100/0x15104}, {0x15110/0x15114}, {0x15020/0x15024},
+  {0x15048/0x1504c}, {0x15320/0x15324}, {0x15310/0x15314},
+  {0x15318/0x1531c}, {0x15328/0x1532c}, {0x15330/0x15334},
+  {0x15338/0x1533c}, {0x15340/0x15344}, {0x16040/0x16044},
+  {0x16048/0x1604c}, {0x10038/0x1003c} (fw `0xe8a0..0xe982`).
+- Per unit i (count from global `0x8dbd8`): RGX 0x11000 = i, then the
+  pair {0x11890/0x11894} ← R64[19+i] (fw `0xe994..0xe9ae`).
+
+**The kext fill (proven, kext `0x409bc..0x40c34`; x1 = the firmware
+command, x2 = the kext 3D descriptor).** One row per register: the
+descriptor (or command) offset the value comes from, the store site, and
+our current value from `g10p-ta.py --frag-regs…`. "ours" = the baseline
+of the handover's base command (`--geom --progs --frag-prog 2`).
+
+| reg (our idx) | RGX | Apple's source (kext site) | Apple plain draw | ours | verdict |
+|---|---|---|---|---|---|
+| r32[13] → **0x14658** | 0x14658 | rodata pair `0xfffffffffe9f02b8` = kext `__TEXT+0x878` = `{0x1f, 0}`, stored to cmd+0x3e0 at `0x40c2c` | **0** | 0 | **Apple-exact.** The pair also feeds the 0x26/0x27 path (`0x40e70`); no other kext writer exists |
+| r32[14] → **0x14610** | 0x14610 | `str wzr, [x1, #0x3e8]` at `0x40c30` — written 0 unconditionally | **0** | 0 | **Apple-exact.** See (b) for the context-restore path that can write them |
+| r32[12] | 0x15358 | second half of the same rodata pair | 0x1f | 0x1f | matches (= A10 0x6d0) |
+| r32[0..1] | 0x15378/0x15380 | low words of desc+0x6d8/0x6e0 (`0x40a18`, from the userspace EOT pair us+0x508/0x510) | the EOT program pair | prog pair | matches in shape (device: EOT runs) |
+| r32[2..7] | 0x15120..0x15148 | desc+0x7d0..0x7e4 = RT+0xc0..0xd4, the six line-rasterisation floats (`0x40a30`) | tan15/W, tan15/H, tan60/W, tan60/H, 16W, 16H | the six floats | matches (G11 leaves [2]/[3] and [6]/[7] 0 — G10 keeps the A10's six) |
+| r32[8] | 0x16038 | desc+0x7c8 = RT+0xbc, macrotiles w\|h<<16 (`0x40b70`) | 0x00040004 (4×4) | 0x00040004 | matches (= A10 0xf18 ISP_MTILE_SIZE) |
+| r32[9] | 0x11f70 | low word of desc+0x6b8 (`0x40ba0`) | **unknown** (desc+0x6b8 is a userspace-fed field) | 0 | G11's R32[9] = tib; A10 0xfd8 = 4. Ours 0; device-tested =2 inert (draw21) |
+| r32[10..11] | 0x15300/0x15308 | desc+0x710 = U+0x2c8 (`0x40bb0`) | bgobjdepth, bgobjvals with enablebgtag | 0 (bit 9 set in --bg-sr/--count runs) | A10 = 1.0f / 0x300. Bit 9 device-proven = the bg-program enable; not an FS gate |
+| r64[0] | 0x10008(/0c) | tile w/h (desc+0x41c/0x420 == 0x20 → 0x2000/0x8000 else 0x1000/0x4000) \| samples enum desc+0x7c0 (2→1, 4→2, 8→3) (`0x409bc..0x40a14`) | 0xa000 (32×32, 1 sample) | 0xa000 | matches |
+| r64[1..2] | 0x15368/0x15370 | desc+0x580 (16 B) = the background pair us+0x4e8/0x4f0 (`0x40a24`) | bg program pair | prog pair | matches (device: bg runs) |
+| r64[3] | 0x10018(/1c) | desc+0x7b0 = RT+0xb0 sample positions (`0x40b60`) | 0x88 | 0x88 | matches |
+| r64[4] | 0x15108(/0c) | desc+0x430 & ~3 (`0x40b88`, ext-swap of the q0 = desc+0x428..0x438 pair, each & ~3) | **a kext-allocated buffer pointer (nonzero)** — the context carve `0x167c0..0x168a0` writes pointer pairs into desc+0x420..0x440 from one allocated block | 0 (T1 gave real buffers + scissor entry: no change) | [static] Apple nonzero, ours 0 — but the **A10 leaves its ISP_SCISSOR/DBIAS_BASE (0xfb0/0xfb8) 0 and renders** (RENDER.md first-triangle table), so base 0 is not fatal on this family |
+| r64[5] | 0x15100(/04) | desc+0x428 & ~3 (same store) | **a kext buffer pointer (nonzero)** | 0 | as r64[4] |
+| r64[6] | 0x15110(/14) | `stp xzr, x9, [x1, #0x98]` at `0x40b94` — **Apple writes 0** | 0 | 0 | matches (proven) |
+| r64[7] | 0x15020(/24) | desc+0x6c0 (`0x40b90`) | **unknown** (userspace-fed) | 0 | G11 (rn_frag) = `0xc000 \| dbias_is_int` (G13 "AuxFBInfo: isp_ctl"); device-tested 0xc000 inert (25-1) |
+| r64[8] | 0x15048(/4c) | desc+0x6d0 (`0x40b98`) | **unknown** | 0 | G11 = height<<32\|width (the target size); device-tested inert (25-2) |
+| r64[9] | 0x15320(/24) | desc+0x6b8 (`0x40ba4`) | **unknown** | 0 | G11[9] = 0 — matches ours |
+| r64[10] | 0x15310(/14) | desc+0x438 & ~0xf = region headers (`0x40bb4`) | the region-header base | base+RGN | matches |
+| r64[11] | 0x15318(/1c) | desc+0x5c0 (`0x40bbc`) | **unknown** (userspace-fed) | 0 | tag sweep: never read by the hardware when 0 (frag8..11) |
+| r64[12..13] | 0x15328/0x15330 | desc+0x5e0 (16 B) (`0x40bc4`) | **unknown** — the second program-pair copy (us+0x270..0x298, "partial-render programs") | 0 | tag sweep: never read |
+| r64[14..15] | 0x15338/0x15340 | desc+0x5f8 (16 B) (`0x40bcc`) | **unknown** — as above | 0 | tag sweep: never read |
+| r64[16] | 0x16040(/44) | desc+0x810 = the geometry job's macrotile array (`0x40b68`) | the mtile array | base+MTILE | matches (proven live) |
+| r64[17] | 0x16048(/4c) | desc+0x7b8 >> 2, 30 bits = region-header bytes (`0x40bd4`) | (4·4·5)>>2 = 20 | 20 | matches (= A10 0xf28 ISP_RGN 0x14) |
+| r64[18] | 0x10038(/3c) | flags (`0x40bdc..0x40c20`): samples enum desc+0x850 (2→0, 3→0x100, else 0x200) \| byte desc+0x78d << 16 \| desc+0x851 (2→0, 3→0x40, else 0x80) | **0 for 1 sample** (enum 2) with desc+0x78d/0x851 = 0/2 | 0 | matches — device-proven (must equal the TA's R64[0] = 0x10140; 0/0 consistent) |
+
+Units (cmd+0x100 + 8i → 0x11890/0x11894): desc+0x720 + i·desc+0x72c \|
+desc+0x730 << 1 \| 1; **if desc+0x72c == 0 the kext writes 0s** (`0x40a4c`,
+the two loops at `0x40a80`/`0x40b20`). Ours: base+0x40000+i·0x8000 \| 2 \|
+1 — Apple's stride/size values are descriptor-fed; **unknown** for a real
+draw.
+
+**Bottom line of (a):** every register where we knowingly differ from
+Apple is either device-proven inert or Apple-unknown-but-0-also-on-A10.
+There is **no** "Apple nonzero, we 0" register left that the device has
+not tested in some form, and **0x14658/0x14610 are 0 on Apple's side —
+the -110 hangs came from values Apple never writes.**
+
+### (b) The Start3D command and useq, every word the firmware reads
+
+**The 0x24 handler (proven, fw 0xe756; r4 = entry+4 after the first
+`ldr [r4,#4]!` writeback).** Words the handler touches, beyond the two
+register arrays:
+
+| useq off | field | what the firmware does | Apple's value (kext `0x404e0..0x40548`) | ours |
+|---|---|---|---|---|
+| +0x14 / +0x18 | *(cmd+0x860) / *(cmd+0x864) | partial-render words; either nonzero → helper `0x2760(cmd, …)` at `0x1018e` | 0 (kext init zeroes cmd+0x860 at `0x900`) | 0 ✓ |
+| +0x1c | cmd+0x890 skip ptr | seq ≥ cancel (u64 at +0x68 vs the pointer at +0x70) → **\*skip = 1**; \*skip re-read at the end | cmd+0x890 | ✓ |
+| +0x0c | PM slot | `[slot+0xb8] != 0` → the skip path (no kick); passed to the PM-load helper with r1 = 1 (call `0xe810`) | PM slot | ✓ |
+| +0x28 | cmd[+0xc] context id | **RGX 0x10210 = ((useq+0x28) << 8) \| (useq+0x30 & 63)** (`0xe7d8`) | cmd[+0xc] | 0 ✓ (our context id is 0) |
+| +0x30 | kext field `[[obj+0x248]+4]` | 0x10210 bits 5:0 | `[[obj+0x248]+4]` — value **unknown** | 0 — the TA analogue (useq+0x24 → 0x10208 bits 5:0) is device-proven inert (draw13), so [static: inert] |
+| +0x34 | kext obj+0x7f8 | helper `0x177b4(0, value)` (`0xe7e4`): a **PPP/ISP state version tag** — if the value equals the saved one the helper returns; else RGX **0x4610 = 1** (kind 0; the TA path writes 2) and it polls RGX **0x4618 & 1** for the handshake | **-1** (kext init `0x1228` writes -1) | 0 — benign: the helper only compares against its saved value, so a constant is as good as -1 after the first job |
+| +0x38 | kext byte obj+0x794 | if != 0 **and** the partial words are nonzero → the defer path | byte obj+0x794 | 0 ✓ (unread when the partial words are 0) |
+| +0x40 | cmd[+0x8ac] token | trace/skip-path helper arg only (orred << 12) | cmd[+0x8ac] | 0 — unread on the normal path |
+| +0x48 | cmd+0x748 | **first word of an inline register-restore block**: != 0 → helper `0x10c26(cmd+0x748, cmd[+0x8b4], channel)` | **0** (kext init `0x8f8` zeroes cmd+0x748) | 0 ✓ |
+| +0x54 | kext byte obj+0x791 | **RGX 0x15028 = (useq+0x54 == 0) ? 6 : 3**, written twice around RGX 0x15000 = 0, 1, 2 (0x1502c = 0) (`0xe9c6..0xe9ee`) | byte obj+0x791 — an **accumulated event bitmask** (`0x1aad8`, `0x1afa4`: `orr` of `1 << [x+0xe0]` bits), so **Apple can submit with it nonzero** | 0 → 0x15028 = 6. **Untested: `--s3d-flags 1` (+0x54 = 1 → 0x15028 = 3) exists in the kernel already** |
+| +0x64 | cmd[+0x8b4] | trace helper arg; second arg of the `0x10c26` block call | cmd[+0x8b4] = seq | seq ✓ |
+| +0x20 / +0x24 | channel / cmd | channel → the per-unit record +0x20; cmd → the `0x2760` partial helper | channel / cmd | ✓ |
+| +0x10 | units+8 | the per-unit record base: `unit_state[unit] +0x00 = 0, +0x10 = 0, +0x18 = 1 (3 if *(cmd+0x860) != 0), +0x20 = channel` (`0xea92..0xeab8`) | units+8 | ✓ |
+| +0x2c, +0x3c, +0x44, +0x4c, +0x50, +0x58..+0x60 | kext fields | **never read by the 0x24 handler** | vtable `[obj+0x58]+0x118()` return / obj+0x854 / (obj+0x8a8 != 0) / cmd+0x8c0 / byte obj+0x792 / obj+0x8c0-flag, 0, (byte obj+0x850 == 2) | 0 — inert for Start3D [static] |
+
+**The cmd+0x748 block = the fragment context-restore block (proven, fw
+`0x10c26`, called from the handler at `0x1017c` and from `0x1010a`).**
+The block is inline in the command page: word 0 gates it (Apple writes 0
+there), +0x04..+0x10 → RGX **0x16100..0x1610c**, **+0x108/+0x10c → RGX
+0x14658/0x1465c**, **+0x110/+0x114 → RGX 0x14610/0x14614**, then RGX
+**0x1038 \|= 0x10**. So:
+
+- **0x14658 and 0x14610 are per-context saved/restored fragment
+  registers** (u64 pairs with 0x1465c/0x14614), restored from the
+  command page — not draw configuration. The -110 on nonzero via the
+  R32 array is a real hardware sensitivity, but Apple's only writer of
+  nonzero values would be this block, which Apple zeroes (`0x8f8`).
+  That answers "what else Apple sets when they are nonzero": **nothing,
+  on any path we can see** — the counterpart the M1 hang hinted at is
+  the restore block, and Apple leaves it dormant.
+- The A11 cross-check: the G11 kernel's R32 tail is `{0x1f, 0, 0, 1, 0}`
+  (5 constants, `rn_frag`) where the G10's array ends at `{0x1f, 0, 0}`;
+  the G11's extra `1` sits at index 15, beyond the G10's 15-word array —
+  consistent with Apple's G10 writing 0 to both registers.
+
+**The microsequence around Start3D (proven, kext).** Apple's fragment
+queue stream is Start3D 0x24 (0x74), wait 0x201, **op 0x05 RGX 0x10a10 ←
+0x10** (kext `0x40ea8`), **op 0x0b poll RGX 0x15030 until (v &
+0x800001ff) == 0x800001ff** (`0x40ec4`), Finalize3D 0x25, End — the two
+extra entries run *after* the wait, so they cannot gate the FS launch
+(our kernel already omits them, noted in its comment). Finalize3D (kext
+`0x405b0..0x40634`) matches the KB's layout; the 0x26/0x27 path fills the
+same register fields 0x50 lower (r32 array at cmd+0x360, rodata
+`{0x360, 0x18}`).
+
+### (c) Who writes ISP state record +0x0c (`0x40000`)
+
+**The firmware builds it (proven as a firmware-internal word; static as
+the record source).** At fw `0x5650..0x56d6` the firmware assembles a
+control word and stores it at device-state +0xBC20 (`r8 = [global
+0x8E424] + 0xBC1C`, store `[r8+4]`):
+
+    bit 8  = job-state +60  bit 0
+    bit 9  = job-state +64  bit 0
+    bit 10 = job-state +184 != 0
+    bit 16 = job-state +284 bit 0
+    bit 17 = job-state +288 bit 0
+    bit 18 = job-state +296 (0x128) != 0
+
+(the job state is the firmware global at `0x5D520`). For our plain draw
+every source bit is 0 except bit 18, giving **exactly 0x40000** — the
+constant M1 measured. So:
+
+- The +0x0c word is **not** any host-programmed register or PPP word: it
+  does not follow our ISPCTL (M1: invariant across 0/0x10000/0x40000/
+  0x50000), and no `#0x40000` immediate store exists anywhere else in
+  the firmware (only `0x28b2`/`0x56d2` OR-in bit 18, both in
+  control-word builders).
+- **Apple's value is the same 0x40000** — the record is written by
+  Apple's own firmware, which is the binary we disassembled. There is no
+  host knob behind it (the job-state bits come from the dispatch path,
+  not from a Start3D/TA field we can set — the copy at fw `0x393c`
+  (`state+0x128 ← source+0x1c`) is the nearest producer found; its exact
+  driver is **unknown**).
+- Reading: bits 16/17/8/9/10 are the *live* part of the G10's fragment
+  control (cf. G11's ISPCTL bit 16 = scissor enable — device-tested
+  inert through *our* +0x10 word at 0x10000/0x50000, but the firmware's
+  own +0x0c word is a second control plane we cannot reach).
+
+### (d) The A10 cross-check
+
+The A10 renders a full triangle with the fragment stage (RENDER.md
+"First rendered triangle", `pvr-tri.c frag_stream`). Its 3D registers,
+mapped to the G10 slots (by function; the A10 block order differs):
+
+| A10 register | A10 value | G10 counterpart | ours | verdict |
+|---|---|---|---|---|
+| 0xf18 ISP_MTILE_SIZE (32[0]) | 0x00040004 | r32[8] 0x16038 | 0x00040004 | match |
+| 0xf80/0xf88 ISP_BGOBJDEPTH/BGOBJVALS (32[1]/[2]) | 1.0f / 0x300 | r32[10]/[11] 0x15300/0x15308 | 0 / 0 (bit 9 set in bg runs) | A10 needs 0x300 for its background object; ours proven = the bg enable, not an FS gate |
+| 0x6d0 (32[4]) | 0x1f | r32[12] 0x15358 | 0x1f | match |
+| 0x618/0x620/0x628 EVENT_PIXEL_PDS_CODE/DATA/INFO (32[5..7]) | EOT PDS | r32[0..1] 0x15378/0x15380 (2 words — the ESL pair replaces PDS code/data) | EOT pair | shape matches; the A10's third word (INFO 0x402) has no G10 slot |
+| 0xf38 ISP_CTL (32[8]) | 0x21000f (4-byte pixels) | **no G10 3D-register counterpart identified** — the G10's ISP config lives in the PPP fragment-control word (+0x10) and the firmware's own record word (+0x0c) | — | [unknown] if the G10 kept an ISP_CTL register we leave it 0 |
+| 0x3e00/0xfd8/0x4070 (32[9..11]) | 0x408 / 4 / 0xf9 | r32[9] 0x11f70 (tib) = the only positional match | 0 (A10 4; device-tested 2 inert) | weak mapping |
+| 32[12..17] line rasterisation | tan15/W, tan60/W, 16W | r32[2..7] | the six floats | match |
+| 0xfa8 (64[0]) | 0x88 sample positions | r64[3] 0x10018 | 0x88 | match |
+| 0xfb0/0xfb8 ISP_SCISSOR/DBIAS_BASE (64[1]/[2]) | **0** | r64[4]/[5] 0x15108/0x15100 | 0 | **the A10 renders with these 0** — base 0 is not fatal on this family |
+| 0xfc0 + pipes (64[3]/[4]) | 0 | no G10 slot identified | — | n/a |
+| 0xf48 ZLSCTL, 0xf50..0xf68 load/store (64[5..9]) | 0 | no G10 slot identified (the G10 array has no ZLS/depth words; r64[7]/[8] are G13's AuxFBInfo/size) | 0 | the G10's ZLS config must come from elsewhere (the record's +0x20.. run is the candidate — undecoded) |
+| 0xf28 ISP_RGN (64[10]) | 0x14 | r64[17] 0x16048 | 20 (= 0x14) | match |
+| 0x6a0..0x6b8 PDS_BGRND0..3 (64[11..14]) | bg pair | r64[1]/[2] 0x15368/0x15370 (moved) + r64[12..15] (desc+0x5e0/0x5f8, the second copy) | bg pair set | the bg program runs [device] |
+| 0xf30 ISP_AA (64[15]) | 0 | no G10 slot identified | — | n/a |
+| 64[16..27] per-cluster | 0 / 0x1d3 | per-unit R64[19+i] → 0x11890 | base\|2\|1 | both nonzero |
+| 0xfd0 (64[28]) | 0 | r64[18] 0x10038 (flags, = 0 for 1 sample) | 0 | match |
+
+**What the A10 proves:** a Rogue-family ISP launches the fragment path
+with scissor/dbias bases 0, ZLSCTL 0, no depth/stencil, ISP_AA 0 — every
+"we leave it 0" above is also 0 on a working chip, except the A10's
+bgobj pair (which is the background object, not the FS) and its
+ISP_CTL/0x3e00/0xfd8/0x4070 constants whose G10 counterparts we have not
+found. **The A10's working draw therefore does not flag any G10 register
+we program as the blocker.**
+
+### (e) Ranked conclusion — what can still gate the FS launch
+
+Everything in (a)–(d) is now either Apple-exact, device-proven inert, or
+0-also-on-the-working-A10. The remaining suspects, best first:
+
+1. **The per-tile primitive walk never reaches a primitive.** [hypothesis,
+   from the device picture] The bg/EOT programs are per-tile and run; the
+   FS is per-primitive and never does. The ISP reads the tile's control
+   stream through the region headers, whose binned entries carry 32-bit
+   pointer fields we have not resolved (entry 16 = 0x20, entry 17 =
+   0x08000000, fifth session §(c2)). If those fields do not resolve into
+   the PM pages, the ISP finds no primitives and launches nothing — with
+   no fault, exactly what we see. *Test (read-only): dump ≥0x100 bytes of
+   region headers and the pages at the mlist entries after a binned run;
+   check whether entry 16's 0x20 / entry 17's 0x08000000 resolve into the
+   SIPF2 pages at pb 0xd7/0xe2 (byte-, 4- and 64-byte units).*
+2. **The ISP state record's +0x1c..+0x44 run is undecoded.** [static] It
+   follows the control/face/stencil words, shifts with the stencil
+   presence, and looks like tiler-computed per-tile/per-primitive state
+   (possibly the ZLS/visibility config, since the G10 3D array has no
+   ZLS slots at all — see (d)). *Test (read-only): dump the record for
+   `--draw 6` and with two binned tiles vs one; the words that move are
+   per-primitive, the rest is config.*
+3. **RGX 0x15028 = 6 vs 3 (useq+0x54, the kext's obj+0x791 bitmask).**
+   [static, proven firmware effect] The one Start3D entry word with a
+   proven register effect that we have never exercised: Apple's bitmask
+   can be nonzero at submit time, and the firmware then writes 0x15028 =
+   3 instead of 6 around the 0x15000 = 0,1,2 sequence. *Test:
+   `--s3d-flags 1` (kernel flag 512, already merged) — non-hanging by
+   construction.*
+4. **f32[9] (0x11f70, tib) at the A10's value 4.** [static] Device-tested
+   only at 2 (draw21, inert); the A10's working draw uses 4 and the G11
+   computes it from the utile/sample size. *Test: `--f32 9=4 --count`.*
+5. **The G11-exact combination, minus the hanging f32[13].** [static]
+   f64[7] = 0xc000, f64[8] = h<<32\|w, r32[11] = 0x300, real scissor/dbias
+   buffers, `--vcounts 0,0` — each piece tested inert alone (25-1/25-2,
+   T1, T2, bg runs), never together. *Test: one combined run, `--count`.*
+6. **0x14658/0x14610 via the context-restore block — do not re-test by
+   the R32 array.** [proven not the blocker] Apple writes 0 through every
+   path we decoded; the -110 is the hardware reacting to a value Apple
+   never sends. If it is ever probed again, it must go through the
+   cmd+0x748 restore block (fw `0x10c26`: block +0x108/+0x10c →
+   0x14658/0x1465c, +0x110/+0x114 → 0x14610/0x14614, then RGX 0x1038 \|=
+  0x10) — which needs the new S3D2 fragment-command overrides (D2) — and
+   ranks last per the safety rules.
+
+Not suspects (new proofs this round): the fragment block and its ESL
+pointer (in the record, correct), the face/stencil words (G11 no-depth
+encoding), the whole R32 array and r64[0..3], [6], [10], [16], [17], [18]
+(Apple-exact), r64[4]/[5] = 0 (A10 parity + device-tested), the varying
+counts (device-tested), OUTSEL bit 16, the fragment presence 0xc0, the
+tib bits, the missing op-5/op-0xb tail entries (post-wait), and the
+Start3D useq words the handler never reads (+0x2c/+0x3c/+0x44/+0x4c/
++0x50/+0x58..+0x60).
