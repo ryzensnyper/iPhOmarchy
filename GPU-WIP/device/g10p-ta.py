@@ -48,6 +48,28 @@ U, A = P.U, P.A
 
 BO_OFF = 0x100000          # from the general heap base
 BO_SIZE = 0x100000
+def _f32_div(a, b):
+    """IEEE round-to-nearest-even f32 division of two f32 bit patterns.
+
+    The kext computes the six line-rasterisation constants with
+    `fdiv s1, s1, s0` on f32 operands (kext 0x43dc4/0x43dd8/0x43e00/0x43e14),
+    so a Python f64 division can differ in the last bits (0x...0a3 vs the
+    kext's 0x...09c at W = 64). Verified to reproduce the kext constants.
+    """
+    from fractions import Fraction
+    fa = struct.unpack('<f', struct.pack('<I', a))[0]
+    fb = struct.unpack('<f', struct.pack('<I', b))[0]
+    q = Fraction(fa) / Fraction(fb)
+    near = struct.unpack('<I', struct.pack('<f', float(q)))[0]
+    best = None
+    for c in (near - 1, near, near + 1):
+        fv = struct.unpack('<f', struct.pack('<I', c))[0]
+        d = abs(Fraction(fv) - q)
+        if best is None or d < best[0] or (d == best[0] and (c & 1) == 0):
+            best = (d, c)
+    return best[1]
+
+
 STREAM, MLIST, MTILE, VHEAP, UNITS, RGN, TAIL = (0x0, 0x10000, 0x20000, 0x30000,
                                                 0x40000, 0x70000, 0x78000)
 STACK, FL38, FL58, CSTACK, CTX0, CTX1 = 0x80000, 0x84000, 0x88000, 0x8c000, 0x90000, 0x98000
@@ -104,7 +126,8 @@ def main():
     ap.add_argument('--all-prog-tags', action='store_true', help='every program data word (r64 2,4,5,13,15 and r32 1) -> unmapped tag')
     ap.add_argument('--r16-mtile', action='store_true', help='0x16040 = the geometry mtile array (base+MTILE)')
     ap.add_argument('--post-compute', action='store_true', help='a checked compute job in this VM after the render (PM write-back lands)')
-    ap.add_argument('--eot-store', action='store_true', help='EOT program launches a shader that stores 0x33333333 to out+0x100')
+    ap.add_argument('--eot-store', nargs='?', const='flag', default=0, help='EOT program launches a store shader: bare flag stores 0x33333333 to out+0x100 (as before); W = store a pixel word per pixel (0xff000000|y<<8|x at index sr81<<sh+sr80) to the 1 MiB image BO at general+0x400000 (W*W*4 <= 1 MiB, checked; W a power of 2), save with --img-out')
+    ap.add_argument('--rt-apple', default='', help='W,H: every size-dependent register from the kext formulas (kb "Render targets ... 2026-12-05" §1: PPP_SCREEN, TE_SCREEN, TE_MTILE1/2, stride, f32[8], f64[17], the six line floats with exact f32 division); --r32/--f32/--f64/--set still win; needs --frag-regs for the fragment side')
     ap.add_argument('--bg-store', action='store_true', help='background program launches a shader that stores 0x44444444 to buf+0xf0010')
     ap.add_argument('--set', default='', help='register overrides, e.g. f32:9=0x300,f64:7=0x300')
     ap.add_argument('--eot-sr', action='store_true', help='EOT shader: buf[0xe0000 + sr48*4] = sr0, buf[0xe8000 + sr48*4] = sr80')
@@ -277,6 +300,21 @@ def main():
         T_ = a.rt // 32 - 1
         regs32[3], regs32[4] = (a.rt - 1) | (a.rt - 1) << 16, T_ | T_ << 12
         print('render target %dx%d: PPP_SCREEN %#x, TE_SCREEN %#x' % (a.rt, a.rt, regs32[3], regs32[4]), flush=True)
+    rtv = None
+    if a.rt_apple:
+        # kb §1, kext 0x43f60: tx = ceil(W/32), n = 3 + ceil(tx/4) per axis
+        Ws, Hs = (int(x, 0) for x in a.rt_apple.split(','))
+        assert 1 <= Ws <= 16384 and 1 <= Hs <= 16384, 'W,H out of range'
+        tx, ty = -(-Ws // 32), -(-Hs // 32)
+        nx, ny = 3 + -(-tx // 4), 3 + -(-ty // 4)
+        rtv = (Ws, Hs, nx, ny)
+        regs32[3] = ((Hs - 1) << 16) | (Ws - 1)            # PPP_SCREEN
+        regs32[4] = ((ty - 1) << 12) | (tx - 1)            # TE_SCREEN
+        regs32[5] = (nx << 18) | (nx << 10) | 3 * nx       # TE_MTILE1 (X)
+        regs32[6] = (ny << 18) | (ny << 10) | 3 * ny       # TE_MTILE2 (Y)
+        regs32[7] = nx * ny                                # mtile stride
+        print('rt-apple %dx%d: PPP_SCREEN %#x TE_SCREEN %#x TE_MTILE1 %#x TE_MTILE2 %#x stride %d'
+              % (Ws, Hs, regs32[3], regs32[4], regs32[5], regs32[6], regs32[7]), flush=True)
     for kv in (x for x in a.r32.split(',') if '=' in x):
         i_, v_ = kv.split('=')
         regs32[int(i_, 0)] = int(v_, 0)
@@ -349,6 +387,20 @@ def main():
                 f32[2:8] = list(struct.unpack('<6I', struct.pack('<6f', t15, t15, t60, t60, 16.0 * a.rt, 16.0 * a.rt)))
             f32[8] = 0x00040004                              # 0x16038: 4x4 macrotiles
             f64[17] = (4 * 4 * 5) >> 2                       # 0x16048: RT+0x20 >> 2 (A10 ISP_RGN 0x14)
+        if rtv:
+            # --rt-apple: same fields from the W,H formulas (wins over --geom,
+            # loses to --f32/--f64/--set overrides applied later)
+            Ws, Hs, nx, ny = rtv
+            w32 = struct.unpack('<I', struct.pack('<f', float(Ws)))[0]
+            h32 = struct.unpack('<I', struct.pack('<f', float(Hs)))[0]
+            f32[2:8] = [_f32_div(0x3e89309c, w32), _f32_div(0x3e89309c, h32),   # tan15/W, tan15/H
+                        _f32_div(0x3fddb3d9, w32), _f32_div(0x3fddb3d9, h32),   # tan60/W, tan60/H
+                        struct.unpack('<I', struct.pack('<f', float(Ws) * 16.0))[0],
+                        struct.unpack('<I', struct.pack('<f', float(Hs) * 16.0))[0]]
+            f32[8] = (nx << 16) | ny                         # 0x16038: (fx*nx)|(fy*ny)<<16
+            f64[17] = (5 * nx * ny) >> 2                     # 0x16048: ta+0x20 = 5*M, >> 2
+            print('rt-apple floats: %s f32[8] %#x f64[17] %#x'
+                  % (' '.join('%#x' % x for x in f32[2:8]), f32[8], f64[17]), flush=True)
         if a.bg_eot:
             ESL = 0x2000
             if a.bg_eot_ls:
@@ -506,11 +558,13 @@ def main():
         ls = (ls & ~0xf0) | chunks << 4
         code.map[0:10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
-    if a.frag_prog in (3, 4):
+    img_mapped = False
+    if a.frag_prog in (3, 4, 5):
         # a separate 1 MiB image BO above the main buffer
         IMG = gen + 0x400000
         img = U.BO(dev, vm, IMG, 0x100000)
         img.map[:] = b'\xef\xbe\xad\xde' * (0x100000 // 4)
+        img_mapped = True
         FE, chunks = 0x2800, 2
         if a.frag_prog == 3:
             FSR = [int(x, 0) for x in a.fs_sr.split(',') if x]
@@ -532,8 +586,15 @@ def main():
                 k += A.iadd(3, 3, 3) + A.wait(4)
             k += A.iadd(2, 2, 0) + A.iadd(3, 3, 0) + A.mov(5, 0xff000000) + A.wait(4)
             k += A.iadd(3, 3, 5) + A.wait(4)
-            k += A.addr(6, IMG) + A.wait(2) + A.store32(3, 6, 2) + A.wait(2)
-            print('image: %dx%d at %#x, x = sr%d, y = sr%d' % (W, W, IMG, XS, YS), flush=True)
+            if a.frag_prog == 5:
+                # the FS colour write as Apple's own background uber does it:
+                # the a6223 image-store form, RGBA mask, no address operand
+                # (descriptor/index source unproven - this kernel probes it)
+                k += A.image_store(3, 15) + A.wait(2)
+            else:
+                k += A.addr(6, IMG) + A.wait(2) + A.store32(3, 6, 2) + A.wait(2)
+            print('image: %dx%d at %#x, x = sr%d, y = sr%d%s' % (W, W, IMG, XS, YS,
+                  ' (a6223 image store)' if a.frag_prog == 5 else ''), flush=True)
         k += A.end()
         assert len(k) < 0x7c0, len(k)
         code.map[FE + 0x40:FE + 0x40 + len(k)] = k
@@ -589,12 +650,41 @@ def main():
     if a.eot_store:
         # EOT: its own ESL at code +0x3000, LoadShader of a store kernel at +0x3040
         E2, chunks = 0x3000, 2
-        k = A.addr(2, base + 0xf0000) + A.mov(4, 0x33333333) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
+        eot_img = a.eot_store != 'flag'
+        if eot_img:
+            # handover #7 (B): the EOT writes the tile's pixels to the 1 MiB
+            # image BO (general+0x400000), size-checked; proven store32 path
+            EW = int(a.eot_store, 0)
+            ESH = EW.bit_length() - 1
+            assert EW == 1 << ESH and 1 <= EW and EW * EW * 4 <= 0x100000, \
+                'EOT image W must be a power of 2 with W*W*4 <= 1 MiB'
+            if not img_mapped:
+                img = U.BO(dev, vm, gen + 0x400000, 0x100000)
+                img.map[:] = b'\xef\xbe\xad\xde' * (0x100000 // 4)
+                img_mapped = True
+            # r0 = x (sr80), r1 = y (sr81); r2 = (y << sh) + x; r3 = colour
+            k = A.get_sr(0, 80) + A.get_sr(1, 81) + A.wait(4)
+            k += A.iadd(2, 1, 1) + A.wait(4)
+            for _ in range(ESH - 1):
+                k += A.iadd(2, 2, 2) + A.wait(4)
+            k += A.iadd(3, 1, 1) + A.wait(4)
+            for _ in range(7):
+                k += A.iadd(3, 3, 3) + A.wait(4)
+            k += A.iadd(2, 2, 0) + A.iadd(3, 3, 0) + A.mov(5, 0xff000000) + A.wait(4)
+            k += A.iadd(3, 3, 5) + A.wait(4)
+            k += A.addr(6, gen + 0x400000) + A.wait(2) + A.store32(3, 6, 2) + A.wait(2)
+            k += A.end()
+            assert len(k) < 0x7c0, len(k)
+            print('EOT image store: %dx%d at %#x (W*W*4 = %#x of 1 MiB)'
+                  % (EW, EW, gen + 0x400000, EW * EW * 4), flush=True)
+        else:
+            k = A.addr(2, base + 0xf0000) + A.mov(4, 0x33333333) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
         code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
         ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
         code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
-        buf.map[0xf0000:0xf0010] = struct.pack('<4I', *[0xdeadbeef] * 4)
+        if not eot_img:
+            buf.map[0xf0000:0xf0010] = struct.pack('<4I', *[0xdeadbeef] * 4)
         f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
         print('EOT store program: %#x %#x, kernel %d B' % (f32[0], f32[1], len(k)), flush=True)
     if a.bg_store:
@@ -682,7 +772,7 @@ def main():
                     print('  %s+%04x %s' % (name, o, ' '.join('%08x' % x for x in w)))
         nz = [i for i in range(0, BO_SIZE, 0x1000) if any(buf.map[i:i + 0x1000])]
         print('  non-zero 4 KiB pages: %s' % ' '.join('%#x' % i for i in nz[:40]))
-    if a.eot_store:
+    if a.eot_store == 'flag':
         print('EOT store word: %#x (0x33333333 = the end-of-tile shader ran)' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     if a.post_compute:
         # the firmware returns the fragment job's pages to the free list at its
@@ -718,7 +808,7 @@ def main():
                 w = struct.unpack_from('<1024I', img.map, i * 0x10000)
                 hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
                 print('FS sr%d: %d px; %s' % (sr, len(hit), ' '.join('%d:%#x' % h for h in hit[:6] + hit[len(hit) // 2:len(hit) // 2 + 3] + hit[-3:])), flush=True)
-        if a.frag_prog == 4:
+        if a.frag_prog in (4, 5):
             w = struct.unpack_from('<%dI' % (W * W), img.map, 0)
             hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
             print('image: %d pixels written; first %s last %s' % (len(hit), ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]), ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
@@ -747,7 +837,15 @@ def main():
                     name, len(idx), idx[0] if idx else '-', idx[-1] if idx else '-', len(vals),
                     ' '.join('%#x' % v for v in vals[:12])), flush=True)
                 print('   first: %s' % ' '.join('%d:%#x' % (i, w[i]) for i in idx[:40]), flush=True)
-        if a.eot_store:
+        if a.eot_store and a.eot_store != 'flag':
+            w = struct.unpack_from('<%dI' % (EW * EW), img.map, 0)
+            hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+            print('EOT image: %d pixels written; first %s last %s' % (len(hit),
+                  ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]),
+                  ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
+            if a.img_out:
+                open(a.img_out, 'wb').write(bytes(img.map[:EW * EW * 4]))
+        if a.eot_store == 'flag':
             print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     # an after-job compute check runs from the shell script
     return res

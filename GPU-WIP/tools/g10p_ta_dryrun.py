@@ -124,6 +124,28 @@ VECTORS = [
         '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
         '--s3d', '0x8000000000000030=0x3f,0x8000000000000088=2']),
+    # seventh-session vectors: --rt-apple, --frag-prog 5, --eot-store W
+    ('rt-apple-256', [
+        '--frag-regs', '--geom', '--rt-apple', '256,256', '--draw', '3',
+        '--ppp', 'apple']),
+    ('rt-apple-1080', [
+        '--frag-regs', '--geom', '--rt-apple', '1080,1920', '--draw', '3',
+        '--ppp', 'apple']),
+    ('rt-apple-nonmult', [
+        '--frag-regs', '--geom', '--rt-apple', '100,64', '--draw', '3',
+        '--ppp', 'apple']),
+    ('frag-prog-5', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '5',
+        '--img', '64,80,81']),
+    ('eot-store-img', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple',
+        '--eot-store', '64']),
 ]
 
 
@@ -218,9 +240,11 @@ def digest_vector(script, argv):
         sys.argv = saved
     if rc:
         raise SystemExit('main() returned %r for %r' % (rc, argv))
-    buf = [b for b in bos if b.size == mod.BO_SIZE]
+    # the 1 MiB main buffer is created first; --frag-prog 3/4/5 and
+    # --eot-store W add a second 1 MiB image BO at general+0x400000
+    buf = [b for b in bos if b.size == mod.BO_SIZE][:1]
     if len(buf) != 1:
-        raise SystemExit('expected one %#x-byte BO, got %d' % (mod.BO_SIZE, len(buf)))
+        raise SystemExit('expected one %#x-byte BO, got %d' % (mod.BO_SIZE, len(bos)))
     rec = b''.join(fake_os.written)
     return hashlib.sha256(rec).hexdigest(), hashlib.sha256(bytes(buf[0].map)).hexdigest(), rec
 

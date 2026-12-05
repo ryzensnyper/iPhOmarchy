@@ -77,6 +77,27 @@ def add_shl1(d, s):
     return _h(0x020e | (2 * _reg(d)) << 10, x | x << 8, 0x0115)
 
 
+def image_store(reg, mask=15, wide=1):
+    """Apple's a6223 image store, 10 bytes (ds-g10p corpus 65__agc.background,
+    the per-render-target store; kb A11-GPU-G10P-RENDER.md "tilebuffer output"
+    §3). reg = data register (r7..r15 in the corpus), mask = channel mask
+    1/3/7/15 = R/RG/RGB/RGBA (bits 12..15 of operand 1), wide = the 32-bit
+    data form (narrow forms carry a different byte 3 and are not emitted).
+
+    Cross-checked with tools/g10p_isa/disasm.py: the bytes decode as
+    `a6223 o0=r<reg>, o1=0x8000000000000000|mask<<12|(4 if wide else 0),
+    o2=0x4, o3=r10l, o4=0, o5=0xe, o7=0` and reassemble byte-exact.
+    Where the image descriptor/index comes from is unproven (o5 = 0xe in
+    every corpus instance); the device probe decides.
+    """
+    if mask not in (1, 3, 7, 15):
+        raise ValueError('mask %d (1/3/7/15 only)' % mask)
+    if not 0 <= reg < 32:
+        raise ValueError('register r%d out of range (r0..r31)' % reg)
+    return bytes([0x21, _reg(reg) << 3 | (2 if wide else 0), 0x04, 0x0f,
+                  0x80 | mask, 0xc0, 0x00, 0x81, 0x00, 0x20])
+
+
 def wait(n=1):
     return _h(*([0x0038] * n))
 
