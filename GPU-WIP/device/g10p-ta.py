@@ -122,6 +122,13 @@ def main():
     ap.add_argument('--vdm-state', default='', help='VDM_STATE before the draw: hdr,word1,outs (e.g. 0x4800c040,2,4); VS ESL moved to code+0x800, code+0 = stop')
     ap.add_argument('--vs-sr80', action='store_true', help='vertex index from sr80 instead of r5')
     ap.add_argument('--vs-z', type=float, default=0.0, help='vertex z')
+    ap.add_argument('--topo', type=lambda x: int(x, 0), default=6, help='draw topology (Rogue PRIMITIVE_TOPOLOGY: 0 point, 1 line, 6 tri)')
+    ap.add_argument('--split-cnt', type=lambda x: int(x, 0), default=0xaa, help='draw split count (Apple: point 0x200, line 0x100, tri 0xaa)')
+    ap.add_argument('--r32', default='', help='TA regs32 overrides i=v,... (0 TE_PSG, 1 0x10130, 2 PPP_CTRL, 3 PPP_SCREEN, 4 TE_SCREEN, 5/6 TE_MTILE1/2, 7 0x14c80)')
+    ap.add_argument('--frag-prog', type=int, default=0, help='with --ppp apple: fragment block {0xc0, 2, ESL|4*chunks, ESL hi, 0}; 1 = stop-only ESL (code+0x2800), 2 = ESL launching a store probe (A[sr0]=sr1+0x20 at buf+0xf4000, B[sr1]=sr0+0x20 at +0xf8000, lin_id at +0xfc000)')
+    ap.add_argument('--frag-hdr', type=lambda x: int(x, 0), default=2, help='fragment block word 1 (default 2)')
+    ap.add_argument('--frag-pres', type=lambda x: int(x, 0), default=0xc0, help='fragment block presence word (default 0xc0)')
+    ap.add_argument('--frag-blk', default='', help='with --ppp apple: 5-word fragment program block first: presence,w1,buf_offset(0 = VA 0),w4')
     ap.add_argument('--ppp-bad', action='store_true', help='PPP state address = unmapped (base + 0x7f00000) to see whether it is fetched')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
@@ -158,11 +165,12 @@ def main():
         if a.draw and a.ppp:
             # defaults = AGXMetalA11 render-context init (0x209d4ebd0..): ISPCTL bpres, ISPA/B front = back
             o = dict(ispctl=0x40000, ispa=0x002e0f00, ispb=0x0e000000, outsel=0x04000000, pppctrl=0x4a0, vp=1,
-                     wclamp=0x1e3ce508, back=1, clip=1)
+                     wclamp=0x1e3ce508, back=1, clip=1, vary=1)
+            apple = a.ppp.strip("'\"").split(',')[0] == 'apple'
             for kv in (x for x in a.ppp.strip("'\"").split(',') if '=' in x):
                 k_, v_ = kv.split('=')
                 o[k_] = int(v_, 0)
-            hdr = 1 | 2 | 4 | 1 << 16 | 1 << 17 | 7 << 18 | 1 << 21 | 1 << 25
+            hdr = 1 | 2 | 4 | 1 << 16 | 1 << 17 | (7 << 18 if o['vary'] else 0) | 1 << 21 | 1 << 25
             words = [o['ispctl'], o['ispa'], o['ispb']]
             if o['back']:
                 hdr |= 8 | 16 | 32
@@ -173,21 +181,54 @@ def main():
             if o['vp']:
                 hdr |= 1 << 11
                 words += list(struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, -32.0, 0.0, 1.0)))
-            words += [o['wclamp'], o['outsel'], 0, 0, 0, o['pppctrl'], 0x00040001, 0]
+            words += [o['wclamp'], o['outsel']] + ([0, 0, 0] if o['vary'] else []) + [o['pppctrl'], 0x00040001, 0]
             blk = [hdr] + words
-            struct.pack_into('<%dI' % len(blk), buf.map, STREAM + 0x100, *blk)
+            if apple:
+                # AGXMetalA11 encodeAndEmitRenderState order: [fragment], OUTSEL, ISP, clip+vp,
+                # wclamp+ppp_ctrl, DBSC; one PPP_STATE_UPDATE per block; terminate after the draw
+                fv = struct.unpack('<6I', struct.pack('<6f', 32.0, 32.0, 32.0, -32.0, 0.0, 1.0))
+                blks = []
+                if a.frag_prog:
+                    fe = usc + 0x2800
+                    blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, fe >> 32, 0])
+                elif a.frag_blk:
+                    fp, fw1, fo, fw4 = (int(x, 0) for x in a.frag_blk.split(','))
+                    fa = base + fo if fo else 0
+                    blks.append([fp, fw1, fa & 0xffffffff, fa >> 32, fw4])
+                blks += [[0x20000, o['outsel'] if 'outsel' in a.ppp else 0],
+                         [0x1f, o['ispctl'], o['ispa'], o['ispb'], o['ispa'], o['ispb']],
+                         [0xc00, 1, 1] + list(fv),
+                         [0x210000, o['wclamp'], o['pppctrl']],
+                         [0x20, 0]]
+                blks.append([0x02000000, 0x00040001, 0])
+                pre, off = [], 0x100
+                for i, b in enumerate(blks):
+                    struct.pack_into('<%dI' % len(b), buf.map, STREAM + off, *b)
+                    ba = base + STREAM + off
+                    if a.ppp_bad and i == 0:
+                        ba = base + 0x7f00000
+                    pre.append([len(b) << 8 | (ba >> 32), ba & 0xffffffff])
+                    print('PPP block %d @%#x: %s' % (i, ba, ' '.join('%08x' % w for w in b)), flush=True)
+                    off += (len(b) * 4 + 0x3f) & ~0x3f
+            else:
+                struct.pack_into('<%dI' % len(blk), buf.map, STREAM + 0x100, *blk)
             vs = []
             if a.vdm_state:
                 h_, w1_, n_ = (int(x, 0) for x in a.vdm_state.split(','))
                 vs = [h_, w1_, ((usc + 0x800) & 0xffffffc0), n_]
                 print('VDM state: %s' % ' '.join('%08x' % w for w in vs), flush=True)
             pst = base + 0x7f00000 if a.ppp_bad else st
-            sw = [len(blk) << 8 | (pst >> 32), pst & 0xffffffff] + vs + [0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE]
+            if apple:
+                sw = sum(pre[:-1], []) + vs + [0x6e440000 | a.topo << 8, a.draw, 0, 0, a.split_cnt] + pre[-1] + [TERMINATE]
+                print('VDM stream: %s' % ' '.join('%08x' % w for w in sw), flush=True)
+            else:
+                sw = [len(blk) << 8 | (pst >> 32), pst & 0xffffffff] + vs + [0x6e440000 | a.topo << 8, a.draw, 0, 0, a.split_cnt, TERMINATE]
+                print('PPP block (%d words): %s' % (len(blk), ' '.join('%08x' % w for w in blk)), flush=True)
+            assert len(sw) * 4 <= 0x100
             struct.pack_into('<%dI' % len(sw), buf.map, STREAM, *sw)
-            print('PPP block (%d words): %s' % (len(blk), ' '.join('%08x' % w for w in blk)), flush=True)
         elif a.draw:
             struct.pack_into('<8I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff,
-                             0x6e440600, a.draw, 0, 0, 0xaa, TERMINATE)
+                             0x6e440000 | a.topo << 8, a.draw, 0, 0, a.split_cnt, TERMINATE)
             print('VDM stream: PPP state, draw %d vertices, terminate' % a.draw, flush=True)
         else:
             struct.pack_into('<3I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff, TERMINATE)
@@ -202,6 +243,11 @@ def main():
     # A10 self-test 64x64 target: TE_PSG, 0xc78, PPP_CTRL, PPP_SCREEN, TE_SCREEN,
     # TE_MTILE1/2, macrotiles
     regs32 = [0x20000, 0x88, 2, 0x003f003f, 0x1001, 0x10100c, 0x10100c, 16]
+    for kv in (x for x in a.r32.split(',') if '=' in x):
+        i_, v_ = kv.split('=')
+        regs32[int(i_, 0)] = int(v_, 0)
+    if a.r32:
+        print('regs32: %s' % ' '.join('%#x' % w for w in regs32), flush=True)
     ctx = [base + CTX0, base + CTX1] if a.ctx_bufs else [0, 0]
     regs64 = [0, 0x1e3ce5081e3ce508, base + RGN, base + TAIL, 0x88, 0, ctx[0], ctx[1], 1,
               base + CSTACK, base + STREAM]
@@ -372,6 +418,20 @@ def main():
         ls = (ls & ~0xf0) | chunks << 4
         code.map[0:10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
+    if a.frag_prog == 1:
+        code.map[0x2800:0x2802] = struct.pack('<H', 0x0108)
+    elif a.frag_prog == 2:
+        FE, chunks = 0x2800, 2
+        k = A.addr(4, base + 0xf4000) + A.addr(6, base + 0xf8000) + A.addr(10, base + 0xfc000)
+        k += A.get_sr(0, 0) + A.get_sr(1, 1) + A.get_sr(2, 51) + A.wait(4)
+        k += A.iadd_imm(8, 1, 0x20) + A.iadd_imm(9, 0, 0x20) + A.wait(4)
+        k += A.store32(8, 4, 0) + A.wait(2) + A.store32(9, 6, 1) + A.wait(2) + A.store32(2, 10, 2) + A.wait(2) + A.end()
+        code.map[FE + 0x40:FE + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + FE + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
+        code.map[FE:FE + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xf4000:0x100000] = b'\xef\xbe\xad\xde' * (0xc000 // 4)
+        print('fragment probe kernel: %d B at code+%#x' % (len(k), FE + 0x40), flush=True)
     if a.bg_sr:
         E3, chunks = 0x3400, 2
         k = A.addr(4, base + 0xe4000) + A.addr(6, base + 0xec000)
@@ -514,6 +574,11 @@ def main():
         if a.vs0 == 3:
             w = struct.unpack_from('<64I', buf.map, 0xd8000)
             print('VS threads (sr80 stored): %s' % ' '.join(str(j) for j, x in enumerate(w) if x != 0xdeadbeef), flush=True)
+        if a.frag_prog == 2:
+            for nm, off in (('FS A[sr0] = sr1+0x20', 0xf4000), ('FS B[sr1] = sr0+0x20', 0xf8000), ('FS lin_id', 0xfc000)):
+                w = struct.unpack_from('<1024I', buf.map, off)
+                hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('%s: %d hits %s' % (nm, len(hit), ' '.join('%d:%#x' % h for h in hit[:24])), flush=True)
         if a.vs0 == 2:
             for nm, off in (('VS A[sr80] = sr0+0x20', 0xd8000), ('VS B[sr0] = sr80+0x20', 0xdc000)):
                 w = struct.unpack_from('<4096I', buf.map, off)

@@ -990,3 +990,76 @@ word cannot be bypassed by omitting it — Apple emits it unconditionally.
 If our test stream lacks it, the fragment side of the draw is unconfigured;
 that may be why binning (which feeds the fragment stage) produces nothing.
 Adding a plausible fragment block is test G in NEXT-TESTS.md.
+
+## Device round draw08–draw10 (2026-12-06): handback tests, still no binning
+
+16 runs on one boot (`gpu-probes/draw08a..e`, `draw09a..h`, `draw10a..c`),
+no hang, no reboot, 30.8–33.3 °C. Baseline = `--frag-regs --frag-bufs 16
+--bg-eot --progs --geom --r16-mtile --post-compute --vs0 3 --vdm-state
+0x4800c040,2,4 --draw 3`. New g10p-ta.py options: `--ppp apple` (Apple's
+split blocks, one PPP_STATE_UPDATE each, terminate block after the draw),
+`--ppp …,vary=0`, `--topo`, `--split-cnt`, `--r32 i=v`, `--frag-prog 1|2`
+(+ `--frag-pres`, `--frag-hdr`), `--frag-blk`.
+
+| run | change | result |
+|---|---|---|
+| 08a/b | T1 Apple split blocks, NDC and pixel positions | VS runs (0 1 2), no binning |
+| 08c | T2 combined block, OUTSEL=0 | no binning |
+| 08d/e | T4 OUTSEL=0, no varying words, NDC/pixel | no binning |
+| 09a | `--draw 0` | VS not run; **PM still maps 2×20 pages** |
+| 09b | `--draw 1` (tri list) | VS not run: the VDM shades only complete primitives |
+| 09c | line list (topology 1, split 0x100) | VS runs (0 1), no binning |
+| 09d | point list (topology 0, split 0x200) | no binning |
+| 09e | full-screen triangle (-1,-1)(3,-1)(-1,3) | no binning |
+| 09f | PPP_CTRL state word 0 (no clip, no wclamp) | no binning |
+| 09g | TE_MTILE1/2 = 1,2,3 (one tile per macrotile) | region headers gain **0x10** on every tile (0x30/0x70/0xb0); fragment job -110, recovered |
+| 09h | regs32[2] (0x10120) = 0x2f6 (all Rogue cull-disable bits) | no binning |
+| 10a | fragment block `{0xc0, 2, ESL\|8, ESL>>32, 0}`, stop ESL | no binning |
+| 10b/c | same with a store-probe ESL, presence 0xc0 / 0x3c0 | no binning, probe never runs |
+
+Findings:
+
+- **The parameter-buffer pages hold only PM page tables.** After a draw the
+  PM catalogue page (0xfb) points at two directories (0xfa, 0xe4), each
+  pointing at a table of 20 data pages; every data page stays zero.
+  09a shows the same allocation with no vertices, so it is eager setup at
+  TA start, not evidence of vertex or control-stream writes. Nothing
+  reaches the VCE/TE output: primitives are culled or arrive degenerate
+  before the tiler.
+- **Region header bit 0x10 is a macrotile flag**, not "tile has
+  primitives": with one tile per macrotile it appears on every tile. The
+  A10 TE_MTILE values (4,8,12) put the whole 2×2 render in macrotile 0,
+  which is self-consistent. Keep them.
+- **The vertex LoadShader word is the compute one** (static): the
+  render-stage `ProgramVariantESLState<…ArgumentTable,6>` ctor builds it at
+  `0x209e137b8..0x209e13804` with the same formula as compute
+  (`0x1000f | chunks<<4 | (state+0x348>>6)<<36 | addr>>6<<38`).
+  `emitUscStateLoad<LdShdrTransformNone>` (`0x209debe64`) only copies the
+  compiler's ESL template and patches addresses. The optional `0x58` ESL
+  word (`finish()` `0x209deb618`) comes from a generic reply field, not
+  from vertex outputs. Our `0x1002f` launch matches.
+- **The fragment program block**, decoded from the emit at `0x209d46984`
+  and `BlitFragmentProgramVariant` (`0x209e0ac68..0x209e0ac80`, which stores
+  `0xc0`, a header, `chunks<<2|x` and a zero quad): most likely
+  `{0xc0 (= Rogue pds_state_ptr0|ptr1), hdr (low 15 bits 2, as bg/EOT),
+  (ESL & ~0x3f) | chunks<<2, ESL>>32 (bits 32–33 template), 0}`, the same
+  `{2, ESL|4·chunks}` pair as the background/EOT programs. Emitting it
+  changes nothing while no primitive reaches the tiler. [static + device]
+- Apple's `passthrough_vertex` (corpus 02) is load, load, load, mov 1.0,
+  wait, four `st_var` (r3→3, r2→0, r1→1, r0→2 last), stop. Our `--vs0 3`
+  matches it instruction for instruction except the loads' address source.
+
+Still open (ranked):
+
+1. Whether the VS outputs reach the PPP at all. The positions could arrive
+   as zeros (degenerate → culled) if the output store targets the wrong
+   buffer, needs a register or flag we do not set, or the TA reads them
+   from a UVS region the VDM/TA registers do not configure. Next: RE the
+   kext's real geometry-job register values (regs32/regs64 from a Metal
+   draw, not the A10 terminate-only self-test), especially 0x10120/0x10130
+   and anything sized by the VS output count.
+2. 0x10120..0x10130 are only *assumed* to be PPP_CTRL/PPP_SCREEN/
+   MULTISAMPLECTL (A10 0xc78..0xc98 moved). If PPP_SCREEN is elsewhere and
+   zero, everything is off-screen culled.
+3. `drawPrimitives` also calls `encodeISPPrimitiveType` and
+   `encodeDirectDrawParameters` (not yet decoded).

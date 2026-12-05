@@ -1,5 +1,9 @@
 # NEXT-TESTS — binning a triangle on the A11 (TA), ranked
 
+**Status 2026-12-06: T1, T2, T4, T5 (as 10a–c) and points/lines/cull
+variants ran (draw08–draw10): none bins. See the KB section "Device round
+draw08–draw10".**
+
 Prepared 2026-12-05 from the offline RE in `kb/A11-GPU-G10P-RENDER.md`
 ("Vertex output and binning (offline RE)"). Nothing here has been run on the
 device yet. Every test below is expected to be the same *class* of failure
