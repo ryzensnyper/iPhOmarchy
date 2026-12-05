@@ -991,7 +991,7 @@ If our test stream lacks it, the fragment side of the draw is unconfigured;
 that may be why binning (which feeds the fragment stage) produces nothing.
 Adding a plausible fragment block is test G in NEXT-TESTS.md.
 
-## Device round draw08–draw10 (2026-12-06): handback tests, still no binning
+## Device round draw08–draw10 (2026-12-05, second session): handback tests, still no binning
 
 16 runs on one boot (`gpu-probes/draw08a..e`, `draw09a..h`, `draw10a..c`),
 no hang, no reboot, 30.8–33.3 °C. Baseline = `--frag-regs --frag-bufs 16

@@ -1,6 +1,6 @@
 # NEXT-TESTS — binning a triangle on the A11 (TA), ranked
 
-**Status 2026-12-06: T1, T2, T4, T5 (as 10a–c) and points/lines/cull
+**Status 2026-12-05 (evening): T1, T2, T4, T5 (as 10a–c) and points/lines/cull
 variants ran (draw08–draw10): none bins. See the KB section "Device round
 draw08–draw10".**
 
