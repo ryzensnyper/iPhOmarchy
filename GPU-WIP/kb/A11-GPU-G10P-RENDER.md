@@ -1516,3 +1516,58 @@ compared with Apple:
 - the tail-pointer cache (the A10 gave it 256 KiB with stride 1; ours is
   0x8000 bytes, with no size or stride register found);
 - the contents Apple puts in the PM buffers (mlist, vheap table, free list).
+
+## FIRST BINNING (2026-12-05, draw14–16): the VS token had rasterizer discard set
+
+**Source.** The A12 (G11) Mesa port in OrchardLinux/mesa#44 (kieroid's
+badapple, which passes 44523 dEQP-GLES3 tests on an iPhone XS Max) encodes
+the G11 vertex-state token header as:
+
+    agx_g11_vs_header(discard, provoking, outputs) =
+        0x48000000 | (discard ? 0x8040 : 0) | (provoking << 1) | class
+    class: <=8 outputs 0x4000, <=24 0x2000, <=32 0x1800, <=64 0x1000, <=128 0x800, else 0x400
+
+**Our header `0x4800c040` = class 0x4000 | 0x8040.** That is rasterizer
+discard. The VS ran and every primitive was discarded by design, which
+explains draw01–draw13. The value came from the static decode in §1b
+("VsStateToken"), which did not recognise 0x8040 as discard.
+
+**Device results:**
+
+| run | change | result |
+|---|---|---|
+| 14-1..4 | `--ctx-bufs` (R64[6]/[7] → zeroed pages, as the G11's heapmeta/pre), ± `--r64 0=0x200`, ± R32[0] region stride | no binning (discard was still on); the buffers stay untouched |
+| **15-1** | `--vdm-state 0x48004000,2,4` | **binning.** The PM pops 57 pages, not 44. The mlist gains 8 entries (`0080c3db 0080c3dc 0080c3dd 0080c3e8 0080c3d2 0080c3c9 0080c3c8 0080c3c7`). Region header 0 goes from flag 0x20 to 0x00, and the headers at +0x50 go from `20 / b0` to `00 20 00 00 | 00 90 00 00 | 00 80 60 …` (pointer bits). The fragment job completes. No hang. |
+| 15-2 | `0x48004004` (provoking 2, as G11 GL) | same as 15-1 |
+| 16-1/2 | 15-1 + `--frag-prog 2` (FS store probe), also with a full-screen triangle | FS probe: 0 hits. The fragment side does not yet run a shader for the binned primitive. |
+
+**What the G11 port tells us about the G10** (all matching what we see):
+
+- The USC shader word is tag 0xf with the code address >> 6 at bit 38 (our
+  LoadShader). The stop instruction is the same (0x0801).
+- The PPP state is split into one block per state group, with header bits:
+  fragment control/face/stencil 0–4, depth bias/scissor 5, fragment shader
+  7–8, region clip 10, viewport 11, W clamp 16, output select 17, varying
+  counts 18–19, cull 21. This matches Apple's G10 split blocks, except the
+  fragment shader group: G11 uses 0x180, ours is 0xc0.
+- Output select always has bit 16 set on the G11 (ours is 0).
+- The varying-counts block {bits 18|19, counts_32, counts_16} is emitted
+  with the VS state.
+- The fragment-shader block is {0x180, counts | tib-writes << 15,
+  pipeline | regs << 2, varying table pointer, binding count}. The
+  "G11 reads the binding header even without bindings (USC 0 faults)".
+- The W clamp + cull block is {bits 16|21, 1e-20, cull | bit 5}. Ours
+  matches.
+- The G11 kernel TA job (OrchardLinux/linux `drivers/gpu/drm/agx/agx_fw.c`
+  `rn_ta()`):
+  - R64 = {0x200, 0x1e3ce508…, tilemap, tpc, utile (= our 0xa000),
+    ppp_multisamplectl, heapmeta, pre, pre+4K, 1, pre+8K, vdm stream, 0};
+  - R32 = {rgn_pages | 0x20000, 0x88, ppp_ctrl | 2, screen, te_screen,
+    mtile1, mtile2, tpm, tpc_pages, 0x100, 0x8000};
+  - TPC = 0x80 bytes and the region array 0x50 bytes per macrotile utile;
+  - an InitBuffer ring entry {6, ctx, slot, …} before every TA job.
+
+Next: the fragment side for real primitives. This means the fragment
+program block (G11 0x180 layout vs our 0xc0), the varying/binding table
+pointer, ISP/fragment control (scissor enable plus the scissor array), and
+how the fragment job walks the new control streams.
