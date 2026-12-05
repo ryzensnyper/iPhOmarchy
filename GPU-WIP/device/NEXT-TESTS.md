@@ -1,3 +1,10 @@
+**STATUS 2026-12-06 (device, after handback 8): all six tests run plus
+split-mode region-header patches (draw44–52), no reboot. The corrected
+`--rt-apple2` values change nothing at 128/256. The 3D walk visits only
+tiles x<2, y<2 whatever the region headers, f64[17] or r64[8] say. See
+the KB "Handback-8 tests (draw44–52)". Handover #9 is out (firmware
+Start3D walk extent).**
+
 **STATUS 2026-12-05 night (device, after handback 7): B1, B2, A2, A1, B3
 and C1 run (draw36–43), no hang. The 3D side renders only the top-left
 64×64 pixels at any target size — the TA bins correctly (row-major, 4n

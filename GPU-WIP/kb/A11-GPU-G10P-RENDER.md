@@ -2797,3 +2797,49 @@ with m=4 at 256 there are 4 slices per axis = the whole target in 4
 macrotiles; if 256 then shades the whole triangle, the clip is a macrotile
 *count* seen at 128 only (i.e. the walk emits m_x·m_y = 16 tiles' worth but
 the ISP reads fewer slices), and the fix is the region-array stride.
+
+## Handback-8 tests (draw44–52, device, 2026-12-06)
+
+Firmware check first: the phone loads `/run/gfxfw/apple/gfx-t8015.bin`,
+md5 `ccce2513…`, byte-identical to `gpu-gfxkf/gfx-t8015.bin` (the image
+`gfx.raw.dis` and the KB firmware addresses come from).
+`gfx-t8015-const.bin` (md5 `6be0af1c…`) is a different build — don't use
+it for addresses.
+
+All runs on the TAJ2 module, 64×64 recipe + `--rt-apple2` (handback 8's
+corrected formula: m = 4 up to 512 px). Per-tile pixel counts come from
+`tilecount.sh` (32×32 tiles of the 128×128 image).
+
+| # | test | result |
+|---|---|---|
+| draw44 | A2f `--rt 128 --rt-apple2 128,128` | 650 px, tiles (1,0) 90 + (1,1) 560 — identical to draw32/38 |
+| draw45 | A1f `--rt 256 --rt-apple2 256,256` (m = 4, the corrected redo of draw43) | 0 px. TA layout perfect: entry = y·16 + x, rows 0–7 hold exactly the triangle's tiles |
+| draw46 | R17 sweep at 128: `--f64 17=` 10, 0xa0, 0x100, 0x280 | all 650 px — **f64[17] (0x16048) is inert** |
+| draw47 | A3f 1024×1024 (m = 8: TE_MTILE 0x202018, stride 64, f32[8] 0x80008, f64[17] 0x50), `--frag-prog 2` | completes, 0 FS hits (triangle is outside 0..63). mtile array still **16 entries**, step 0xa0 units = 320 B = 64 entries = 8×8 tiles per macrotile |
+| draw48 | A4f 1080×1920 (m 12×16, TE_MTILE 0x303024/0x404030, stride 192, f32[8] 0xc0010) | completes, 0 FS hits; non-square accepted. mtile steps 0x1e0 units = 960 B = 192 entries |
+| (slip) | `--split 0x7f=0` (index must be decimal) | script died between TA and 3D → next compute job timed out → driver reset, rmmod OK; 64 baseline 1352 px right after. **In split mode a script error after the TA leaves a half-done render — validate args first** |
+| draw49 | `--split 33=…,35=…,49=…,51=…` (clear flag bit 0x40 on the four 128 entries with bit 39 set) | 650 px, unchanged |
+| draw50 | `--split 1=0x60` (blank tile (1,0)'s header) | **tile (1,0)'s 90 px vanish**, tile (1,1) 560 stays — the 3D side reads this array, row stride 16 |
+| draw51 | `--split 18=0x8000002000` (give tile (2,1) a valid header, flag 0, bit 39, tile (1,1)'s stream 0x20) | still only (1,0)/(1,1) — **tile (2,1) is never visited** |
+| draw52 | `--f64 8=` 0x7f0000007f, 0x7f007f, 0x300000003, 0x30003, 0x400000004 | all 650 px — r64[8] (0x15048) inert in every encoding |
+
+**Conclusions:**
+
+1. **Macrotile model (device-proven):** the screen is always a 4×4 grid
+   of macrotiles (the mtile array always has 16 entries). Each macrotile
+   is m×m tiles and owns 5·m² bytes of region headers: the mtile offset
+   step is k·5·r32[7]/2 in **2-byte units**. Handback 8's "8 entries per
+   macrotile" is a units slip: 0x28 units = 80 B = 16 entries at m = 4.
+   The region entry for tile (x,y) is y·4m + x — **row-major across the
+   whole screen**, not macrotile-major. At m = 4 that is the same as
+   "macrotile k = row k" for rows ≤ 15.
+2. **The 3D walk visits only tiles x < 2, y < 2 at every size.** This
+   doesn't depend on:
+   - the region contents (draw50/51);
+   - the macrotile registers (TE_MTILE, stride, f32[8]);
+   - f64[17] or r64[8].
+
+   The extent must come from something we don't vary. Prime suspect:
+   a value the firmware's Start3D (`0xe756`) derives from the command,
+   the PM slot or the ISP state page, or a TA-side register it copies,
+   that still holds its 64×64 meaning (2×2 tiles).
