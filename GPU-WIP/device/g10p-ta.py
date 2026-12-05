@@ -91,8 +91,30 @@ def parameter_buffer(f):
     return int(open(os.path.join(os.path.dirname(f), 'apple_g10p_pb')).read(), 16)
 
 
-def main():
+def pbe_descriptor(width, height, sample_size_b=4, channels=4, fmt4=0,
+                   stride_b=None, va=0):
+    """AGXMetalA11 PBEStateEncoderGen4<kAGXRevG10>::StateFields (24 bytes).
+
+    Decoded from the ctor at 0x209d45004 (KB D1 ninth session 4.1); the
+    field positions match the G11 24-byte PBE struct in Mesa's cmdbuf.xml.
+    Returns word0, word1, word2 as three 32-bit parts of a 64-bit little
+    endian payload: [w0, w1_lo, w1_hi, w2_lo, w2_hi].  Only the fields this
+    tree can justify are set: dimension 2 (2D), channels 4 (RGBA), width-1,
+    height-1, the buffer VA >> 4 and the stride/16 - 1.
+    """
+    assert 1 <= width <= 16384 and 1 <= height <= 16384
+    stride_b = stride_b or width * sample_size_b
+    assert stride_b % 16 == 0, 'stride must be a multiple of 16 bytes'
+    w0 = 2 | (channels & 0x7f) << 5 | (fmt4 & 0x7) << 12
+    w0 |= ((width - 1) & 0x3fff) << 23 | ((height - 1) & 0x3fff) << 37
+    w1 = ((va >> 4) & 0xffffffffff) << 0 | ((stride_b // 16 - 1) & 0xffff) << 44
+    return [w0 & 0xffffffff, w1 & 0xffffffff, (w1 >> 32) & 0xffffffff,
+            (va >> 4) & 0xffffffff, ((va >> 4) >> 32) & 0xffffffff]
+
+
+def make_parser():
     ap = argparse.ArgumentParser()
+
     ap.add_argument('--zero-units', action='store_true', help='leave the unit entries 0')
     ap.add_argument('--no-fl', action='store_true', help='no free list (as step 2 round 1)')
     ap.add_argument('--bare-stream', action='store_true', help='stream = STREAM_TERMINATE only')
@@ -129,12 +151,16 @@ def main():
     ap.add_argument('--eot-store', nargs='?', const='flag', default=0, help='EOT program launches a store shader: bare flag stores 0x33333333 to out+0x100 (as before); W = store a pixel word per pixel (0xff000000|y<<8|x at index sr81<<sh+sr80) to the 1 MiB image BO at general+0x400000 (W*W*4 <= 1 MiB, checked; W a power of 2), save with --img-out')
     ap.add_argument('--rt-apple', default='', help='W,H: every size-dependent register from the kext formulas (kb "Render targets ... 2026-12-05" §1: PPP_SCREEN, TE_SCREEN, TE_MTILE1/2, stride, f32[8], f64[17], the six line floats with exact f32 division); --r32/--f32/--f64/--set still win; needs --frag-regs for the fragment side')
     ap.add_argument('--rt-apple2', default='', help='W,H: the corrected macrotile values (kext 0x43f60 = upstream pvr_hwrt.c: mtile = round_up(ceil(tiles/4),4); TE_MTILE1/2 = m<<18|2m<<10|3m; f32[8] = m_x<<16|m_y; stride = m_x*m_y; f64[17] = (5*m_x*m_y)>>2) plus the same PPP_SCREEN/TE_SCREEN/floats as --rt-apple; applied after --rt-apple, loses to --r32/--f32/--f64/--set')
+    ap.add_argument('--rt-apple3', default='', help='W,H: --rt-apple2 plus a full non-square target: the clip+viewport block uses W,H instead of a.rt, and TERMINATE0 = (ceil(W/32)-1)<<18 | (ceil(H/32)-1) when --term is absent. Additive: --rt-apple2 alone keeps its old clip/viewport and TERMINATE0')
     ap.add_argument('--bg-store', action='store_true', help='background program launches a shader that stores 0x44444444 to buf+0xf0010')
     ap.add_argument('--set', default='', help='register overrides, e.g. f32:9=0x300,f64:7=0x300')
     ap.add_argument('--eot-sr', action='store_true', help='EOT shader: buf[0xe0000 + sr48*4] = sr0, buf[0xe8000 + sr48*4] = sr80')
     ap.add_argument('--bg-sr', action='store_true', help='background shader: C[sr0] = sr1+0x20, D[sr1] = sr0+0x20 at buf+0xe4000/0xec000; enables bg')
     ap.add_argument('--count', action='store_true', help='EOT and bg shaders increment counters at buf+0xf0100 / +0xf0200 (load/add/store); enables bg')
-    ap.add_argument('--ls-or', type=lambda x: int(x, 0), default=0, help='OR into probe LoadShader words (fragment transform, e.g. 0x100040100)')
+    ap.add_argument('--ls-or', type=lambda x: int(x, 0), default=0, help='OR into probe LoadShader words (fragment transform, e.g. 0x100040100); --ls-or 0x100211e10 = the G11 tilebuffer word for a 32x32 RGBA8 tick: bit 8, tile bytes 0x10<<16, layout 47<<26, 4 B/px at 35:32 (D1 nine)')
+    ap.add_argument('--pbe-desc', default='', help='with --frag-prog 4 and --ppp apple: replace fragment block word 1 with the AGXMetalA11 G10 24-byte PBE descriptor (kb D1 nine 4.1): WIDTH,HEIGHT[,CAPTURE] - width-1/height-1 from --img-big or --img, capture = a 24-byte probe buffer on --eot-pbe instead of the image VA>>4')
+    ap.add_argument('--pbe-capture', action='store_true', help='with --pbe-desc: put a 24-byte capture buffer (buf+0xe0200) in the descriptor\'s VA field instead of the image, and set --eot-pbe; --img-big gives a read-back image')
+    ap.add_argument('--eot-pbe', action='store_true', help='with --frag-prog 4: the EOT reads the PBE descriptor from its fragment block word 1 (24-byte buffer at buf+0xe0200) and stores width,height,channels,stride,va(lo,hi) as 6 words at buf+0xe0300 for the device run to read back')
     ap.add_argument('--sr-sweep', default='', help='EOT shader: for each sr N, buf[0xc0000 + i*0x1000 + srN*4] = srN (e.g. 48,49,56,57,80,81)')
     ap.add_argument('--sr-fixed', action='store_true', help='with --sr-sweep: store each sr value at index 0 (no indexing)')
     ap.add_argument('--split', default=None, help='TA alone, then set 40-bit region headers (e.g. "0=0xb0,1=0x30" or "" for none), then a fragment-only submit (flags|2048)')
@@ -165,6 +191,7 @@ def main():
     ap.add_argument('--frag-ls-layout', type=lambda x: int(x, 0), default=None, help='with --frag-prog 2: G11-style fragment shader word: clear bit 8 and bits 16..35, set this tile layout code at bit 26 (G11: 47 = 32x32, 63 = 32x16, 54 = 16x16)')
     ap.add_argument('--fs-sr', default='', help='with --frag-prog 3: the FS stores get_sr(N) for each listed N at [img + i*0x10000 + 4*sr51] (sr51 = pixel index in the tile)')
     ap.add_argument('--img', default='', help='with --frag-prog 4: W,XSR,YSR[,SHIFT] - the FS writes 0xff000000 | y << 8 | x to a linear W-wide 32-bit image at the image BO, index (y << SHIFT) + x (W = 1 << SHIFT)')
+    ap.add_argument('--img-big', default='', help='with --frag-prog 4: W,H[,XSR,YSR] - a size-checked image BO of round_up(W*H*4,0x1000) at general+0x400000 and a 32-bit index ((y*W + x) * 4 added to the base register low word, so it cannot wrap at 65 536 pixels)')
     ap.add_argument('--term', type=lambda x: int(x, 0), default=None, help='PPP terminate TERMINATE0 word (default 0x00040001 = last tile column 1 << 18 | last row 1, i.e. 64x64); A10 format (tx-1) << 18 | (ty-1)')
     ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
     ap.add_argument('--img-out', default='', help='write the image BO (W x H 32-bit) to this file after the run')
@@ -176,11 +203,40 @@ def main():
     ap.add_argument('--ppp-bad', action='store_true', help='PPP state address = unmapped (base + 0x7f00000) to see whether it is fetched')
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
+    return ap
+
+
+def parse_args(argv):
+    """argparse for one main() option vector (an argument-parse check)."""
+    return make_parser().parse_args(argv)
+
+
+def main():
+    ap = make_parser()
     a = ap.parse_args()
     global TERM0
     TERM0 = 0x00040001 if a.term is None else a.term
     if a.term is not None:
         print('PPP terminate: TERMINATE0 %#x' % TERM0, flush=True)
+    # --rt-apple3 W,H: the --rt-apple2 macrotile math plus the W,H clip/viewport
+    # and (when --term is absent) TERMINATE0. Additive: --rt-apple2 alone keeps
+    # its square a.rt clip/viewport and the old default TERMINATE0.
+    RTW, RTH = a.rt, a.rt
+    RTX, RTY = RTW // 32, RTH // 32     # tile counts (floor, unchanged default)
+    if a.rt_apple3:
+        w3, h3 = (int(x, 0) for x in a.rt_apple3.split(','))
+        assert 1 <= w3 <= 16384 and 1 <= h3 <= 16384, 'W,H out of range'
+        RTW, RTH = w3, h3
+        RTX, RTY = -(-w3 // 32), -(-h3 // 32)   # ceil: 1080 -> 34 tiles
+        if a.rt_apple2 and a.rt_apple2 != a.rt_apple3:
+            print('rt-apple3: --rt-apple2 %s superseded by %s'
+                  % (a.rt_apple2, a.rt_apple3), flush=True)
+        a.rt_apple2 = a.rt_apple3          # drive the macrotile formulas
+        if a.term is None:
+            tx3, ty3 = -(-w3 // 32), -(-h3 // 32)
+            TERM0 = ((tx3 - 1) << 18) | (ty3 - 1)
+            print('rt-apple3 %dx%d: TERMINATE0 %#x (clip_right %d, clip_bottom %d)'
+                  % (w3, h3, TERM0, tx3 - 1, ty3 - 1), flush=True)
 
     dev = U.Dev(U.render_node())
     H = U.heaps(dev)
@@ -205,6 +261,12 @@ def main():
         return 1
 
     base = buf.addr
+    PBE_WORDS = None
+    PBE_SIZE = (0, 0)
+    if a.pbe_desc:
+        dw, dh = (int(x, 0) for x in a.pbe_desc.split(',')[:2])
+        PBE_SIZE = (dw, dh)
+        PBE_WORDS = pbe_descriptor(dw, dh, va=base + 0xe0200 if a.pbe_capture else base + 0x400000)
     f = debugfs_file()
     if a.bare_stream:
         struct.pack_into('<I', buf.map, STREAM, TERMINATE)
@@ -225,16 +287,16 @@ def main():
                 words += [o['ispa'], o['ispb'], 0]          # back ISPA/ISPB, DBSC
             if o['clip']:
                 hdr |= 1 << 10
-                words += [a.rt // 32 - 1, a.rt // 32 - 1]    # region clip: right, bottom (tiles - 1)
+                words += [RTX - 1, RTY - 1]    # region clip: right, bottom (tiles - 1)
             if o['vp']:
                 hdr |= 1 << 11
-                words += list(struct.unpack('<6I', struct.pack('<6f', a.rt / 2, a.rt / 2, a.rt / 2, -a.rt / 2, 0.0, 1.0)))
+                words += list(struct.unpack('<6I', struct.pack('<6f', RTW / 2, RTH / 2, RTW / 2, -RTH / 2, 0.0, 1.0)))
             words += [o['wclamp'], o['outsel']] + ([0, 0, 0] if o['vary'] else []) + [o['pppctrl'], TERM0, 0]
             blk = [hdr] + words
             if apple:
                 # AGXMetalA11 encodeAndEmitRenderState order: [fragment], OUTSEL, ISP, clip+vp,
                 # wclamp+ppp_ctrl, DBSC; one PPP_STATE_UPDATE per block; terminate after the draw
-                fv = struct.unpack('<6I', struct.pack('<6f', a.rt / 2, a.rt / 2, a.rt / 2, -a.rt / 2, 0.0, 1.0))
+                fv = struct.unpack('<6I', struct.pack('<6f', RTW / 2, RTH / 2, RTW / 2, -RTH / 2, 0.0, 1.0))
                 blks = []
                 if a.frag_prog:
                     fe = usc + 0x2800
@@ -247,7 +309,7 @@ def main():
                     blks.append([fp, fw1, fa & 0xffffffff, fa >> 32, fw4])
                 blks += [[0x20000, o['outsel'] if 'outsel' in a.ppp else 0],
                          [0x1f, o['ispctl'], o['ispa'], o['ispb'], o['ispa'], o['ispb']],
-                         [0xc00, a.rt // 32 - 1, a.rt // 32 - 1] + list(fv),
+                         [0xc00, RTX - 1, RTY - 1] + list(fv),
                          [0x210000, o['wclamp'], o['pppctrl']],
                          [0x20, o['dsc']]]
                 if a.vcounts:
@@ -267,6 +329,10 @@ def main():
                         ba = base + 0x7f00000
                     pre.append([len(b) << 8 | (ba >> 32), ba & 0xffffffff])
                     print('PPP block %d @%#x: %s' % (i, ba, ' '.join('%08x' % w for w in b)), flush=True)
+                    if a.pbe_desc and i == 0:
+                        struct.pack_into('<5I', buf.map, STREAM + off + 16, *PBE_WORDS)
+                        print('PBE descriptor %dx%d at PPP block 0 +0x10: %s'
+                              % (PBE_SIZE[0], PBE_SIZE[1], ' '.join('%08x' % w for w in PBE_WORDS)), flush=True)
                     off += (len(b) * 4 + 0x3f) & ~0x3f
             else:
                 struct.pack_into('<%dI' % len(blk), buf.map, STREAM + 0x100, *blk)
@@ -301,7 +367,9 @@ def main():
     # A10 self-test 64x64 target: TE_PSG, 0xc78, PPP_CTRL, PPP_SCREEN, TE_SCREEN,
     # TE_MTILE1/2, macrotiles
     regs32 = [0x20000, 0x88, 2, 0x003f003f, 0x1001, 0x10100c, 0x10100c, 16]
-    assert a.rt % 32 == 0 and 32 <= a.rt <= 2048
+    if not (a.rt_apple2 or a.rt_apple3):
+        # --rt is square-only; the apple options derive everything from W,H
+        assert a.rt % 32 == 0 and 32 <= a.rt <= 2048
     if a.rt != 64:
         T_ = a.rt // 32 - 1
         regs32[3], regs32[4] = (a.rt - 1) | (a.rt - 1) << 16, T_ | T_ << 12
@@ -599,12 +667,38 @@ def main():
         code.map[0:10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xd8000:0xe0000] = b'\xef\xbe\xad\xde' * (0x8000 // 4)
     img_mapped = False
+    img = None
+    img_w = img_h = 0
     if a.frag_prog in (3, 4, 5):
-        # a separate 1 MiB image BO above the main buffer
         IMG = gen + 0x400000
-        img = U.BO(dev, vm, IMG, 0x100000)
-        img.map[:] = b'\xef\xbe\xad\xde' * (0x100000 // 4)
+        assert not a.img_big or a.frag_prog == 4, '--img-big needs --frag-prog 4'
+        assert not a.pbe_desc or (a.frag_prog == 4 and apple), \
+            '--pbe-desc needs --frag-prog 4 and --ppp apple'
+        assert img_w * img_h * 4 <= 0x100000, 'the image BO is 1 MiB'
+        if a.frag_prog == 4 and a.img_big:
+            # size-checked BO for a full frame (1080*1920*4 = 8.3 MiB); the
+            # dry run has no device, the size assert catches a bad W,H first
+            img_w, img_h, XS, YS = (int(x, 0) for x in (a.img_big.split(',') + ['80', '81'])[:4])
+            assert img_w >= 1 and img_h >= 1, 'image size must be positive'
+            isz = (img_w * img_h * 4 + 0xfff) & ~0xfff
+            assert isz <= 0x4000000, 'image BO too large: %#x' % isz
+            assert (IMG & 0xffffffff) + isz <= 0x100000000, \
+                'image BO would carry out of the base register low word'
+            img = U.BO(dev, vm, IMG, isz)
+        else:
+            img = U.BO(dev, vm, IMG, 0x100000)
+            isz = 0x100000
+            img_w, img_h = PBE_SIZE if a.pbe_desc else (0, 0)
+        img.map[:] = b'\xef\xbe\xad\xde' * (isz // 4)
         img_mapped = True
+        if a.pbe_desc:
+            # the descriptor is built at the target size (the one thing
+            # Apple's encoder needs); --img-big must then also be this size,
+            # so the PBE route cannot store outside the size-checked mapping
+            assert not a.img_big or PBE_SIZE == (img_w, img_h), \
+                '--pbe-desc %s must match the image BO %dx%d' % (a.pbe_desc, img_w, img_h)
+            print('PBE image BO %dx%d at %#x (%#x B, descriptor VA %#x)'
+                  % (img_w, img_h, IMG, isz, (base + 0xe0200) if a.pbe_capture else IMG), flush=True)
         FE, chunks = 0x2800, 2
         if a.frag_prog == 3:
             FSR = [int(x, 0) for x in a.fs_sr.split(',') if x]
@@ -612,10 +706,42 @@ def main():
             k = A.get_sr(2, 51) + A.wait(4)
             for i, sr in enumerate(FSR):
                 k += A.addr(4, IMG + i * 0x10000) + A.get_sr(0, sr) + A.wait(4) + A.store32(0, 4, 2) + A.wait(2)
+        elif a.pbe_desc:
+            # the PBE route is the EOT's job: the FS only has to shade.  Keep a
+            # trivial FS (it stores nothing) until an a6223 write exists.
+            k = b''
+            print('PBE route: no FS store (fragment program stays the barrel)',
+                  flush=True)
+        elif a.img_big:
+            W, H = img_w, img_h
+            # r0 = x, r1 = y; r3 = colour = 0xff000000 + (y << 8) + x;
+            # r2 = (y * W + x) * 4; the byte offset goes into the base low word
+            # (the register store index is only 16 bits wide: draw55's wrap)
+            k = A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+            k += A.mov(2, 0) + A.wait(2)
+            for bit in bin(W)[2:]:
+                k += A.iadd(2, 2, 2) + A.wait(4)
+                if bit == '1':
+                    k += A.iadd(2, 2, 1) + A.wait(4)
+            k += A.iadd(2, 2, 0) + A.wait(4)
+            k += A.iadd(3, 1, 1) + A.wait(4)
+            for _ in range(7):
+                k += A.iadd(3, 3, 3) + A.wait(4)
+            k += A.iadd(3, 3, 0) + A.mov(5, 0xff000000) + A.wait(4)
+            k += A.iadd(3, 3, 5) + A.wait(4)
+            k += A.iadd(2, 2, 2) + A.wait(4)
+            k += A.iadd(2, 2, 2) + A.wait(4)
+            k += A.addr(6, IMG) + A.wait(2)
+            k += A.iadd(6, 6, 2) + A.wait(4)
+            k += A.mov(8, 0) + A.wait(2)
+            k += A.store32(3, 6, 8) + A.wait(2)
+            print('image-big: %dx%d at %#x (%#x B), x = sr%d, y = sr%d, '
+                  'byte offset added to the base low word' % (W, H, IMG, isz, XS, YS), flush=True)
         else:
             W, XS, YS, SH = (int(x, 0) for x in (a.img.split(',') + ['0'])[:4])
             SH = SH or W.bit_length() - 1
             assert W == 1 << SH and W * W * 4 <= 0x100000
+            img_w = img_h = W
             # r0 = x, r1 = y; r3 = colour = 0xff000000 + (y << 8) + x; r2 = (y << SH) + x
             k = A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
             k += A.iadd(2, 1, 1) + A.wait(4)
@@ -727,6 +853,26 @@ def main():
             buf.map[0xf0000:0xf0010] = struct.pack('<4I', *[0xdeadbeef] * 4)
         f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
         print('EOT store program: %#x %#x, kernel %d B' % (f32[0], f32[1], len(k)), flush=True)
+    if a.eot_pbe:
+        # D1(B) probe: does the EOT PDS hand us the fragment block word 1
+        # (the PBE descriptor) in a fixed register?  Store six candidate
+        # registers as six words.  This does not decode the descriptor: it
+        # only proves which register holds it.
+        E2, chunks = 0x3000, 2
+        # 8-byte stores (two words each): the probe covers more registers than
+        # the offset-immediate can address
+        k = A.addr(4, base + 0xe0300) + A.mov(5, 0) + A.wait(4)
+        for sr in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+            k += A.get_sr(0, sr) + A.wait(4) + A.store32(0, 4, 5) + A.wait(2)
+            k += A.iadd_imm(5, 5, 8) + A.wait(4)
+        k += A.end()
+        code.map[E2 + 0x40:E2 + 0x40 + len(k)] = k
+        ls = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
+        code.map[E2:E2 + 10] = struct.pack('<QH', ls, 0x0108)
+        buf.map[0xe0300:0xe0360] = b'\xef\xbe\xad\xde' * 24
+        f32[0:2] = [2, ((usc + E2) & 0xffffffff) | 4 * chunks]
+        print('EOT PBE probe: %#x %#x, kernel %d B' % (f32[0], f32[1], len(k)), flush=True)
     if a.bg_store:
         E3, chunks = 0x3400, 2
         k = A.addr(2, base + 0xf0010) + A.mov(4, 0x44444444) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2) + A.end()
@@ -849,11 +995,12 @@ def main():
                 hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
                 print('FS sr%d: %d px; %s' % (sr, len(hit), ' '.join('%d:%#x' % h for h in hit[:6] + hit[len(hit) // 2:len(hit) // 2 + 3] + hit[-3:])), flush=True)
         if a.frag_prog in (4, 5):
-            w = struct.unpack_from('<%dI' % (W * W), img.map, 0)
+            npix = img_w * img_h
+            w = struct.unpack_from('<%dI' % npix, img.map, 0)
             hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
             print('image: %d pixels written; first %s last %s' % (len(hit), ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]), ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
             if a.img_out:
-                open(a.img_out, 'wb').write(bytes(img.map[:W * W * 4]))
+                open(a.img_out, 'wb').write(bytes(img.map[:npix * 4]))
         if a.frag_prog == 2:
             for nm, off in (('FS A[sr0] = sr1+0x20', 0xf4000), ('FS B[sr1] = sr0+0x20', 0xf8000), ('FS lin_id', 0xfc000)):
                 w = struct.unpack_from('<1024I', buf.map, off)
@@ -885,6 +1032,13 @@ def main():
                   ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
             if a.img_out:
                 open(a.img_out, 'wb').write(bytes(img.map[:EW * EW * 4]))
+        if a.eot_pbe:
+            w = struct.unpack_from('<12I', buf.map, 0xe0300)
+            print('EOT PBE probe (sr0..11 as 4-byte words): %s'
+                  % ' '.join('%08x' % x for x in w), flush=True)
+            if a.img_out and img is not None and img_w:
+                npix = (img_w or 1) * (img_h or 1)
+                open(a.img_out, 'wb').write(bytes(img.map[:npix * 4]))
         if a.eot_store == 'flag':
             print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     # an after-job compute check runs from the shell script

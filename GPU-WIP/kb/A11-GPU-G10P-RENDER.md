@@ -2874,3 +2874,359 @@ Recipe for a W×H target:
 With this, draw38–52's "3D walk visits only x<2, y<2" is fully explained.
 The region headers, f64[17] and r64[8] experiments there were run inside
 a 2×2 clip.
+
+## Real output and full-screen targets (offline, 2026-12-06, ninth session)
+
+Labels: **[proven]** = device-tested; **[static]** = decoded from the
+A11 kext/AGXMetalA11 or a corpus object; **[hypothesis]** = consistent
+with the evidence but not proven; **[unknown]** = no evidence. This
+session had **no device access**; every new register value below is a
+static decode plus the dry run.
+
+### 1. TERMINATE0 belongs to userspace; its exact fields (A1)
+
+**Who writes it.** The kext does *not* write TERMINATE0. In
+`agxg10p.asm`, `grep -in "terminat"` finds no PPP terminate state, and
+the numeric searches for `0x40001` / `0x02000000` find nothing in the
+render path (the one `lsl #18` at `0x209d8699c` is a
+`VertexProgramKey` hash, and `0x43f60` only computes sizes) **[static]**.
+The word is in the userspace PPP stream; the device's default
+`0x00040001` changed to `0xc0003` / `0x1c0007` / `0x3c000f` when
+`--term` changed it and the clip moved with it **[device draw53–55]**.
+
+**Where it sits.** The last PPP state block before `STREAM_TERMINATE` is
+the terminate block `{0x02000000, TERMINATE0, 0}`. In the script's apple
+path it is block 5 at `base + STREAM + 0x240` (no `--vcounts`) or block 6
+at `+0x280` (with counts); the dry run prints the address and all three
+words, e.g. the 1080×1920 recipe:
+
+    PPP block 5 @0x8000100240: 02000000 0084003b 00000000
+
+**Field layout** (Mesa `ppp.xml` `STATE_TERMINATE0`, same as the A10
+wire format) **[static + A10]**:
+
+| bits | field | width | 1080×1920 |
+|---|---|---|---|
+| 8:0 | `clip_bottom` (last tile row) | 9 | 59 |
+| 17:9 | `clip_top` | 9 | 0 |
+| 26:18 | `clip_right` (last tile column) | 9 | 33 |
+| 31:27 | zero | 5 | 0 |
+
+`x` is the high field (bits 18+), `y` the low field (0–8), both 9 bits
+— not 10. The A10 capture values decode correctly under this layout:
+`0x000c0000` = 3<<18 | 0, `0x00bc003f` = 47<<18 | 63 **[A10,
+RENDER.md 295–312]**.
+
+**New option `--rt-apple3 W,H`** (additive):
+
+- drives the `--rt-apple2` macrotile math with `W,H` (same registers);
+- uses `W,H` for the `0xc00` clip+viewport block instead of the square
+  `a.rt` (this block was the missing half of `--rt-apple2`, which only
+  scaled the registers);
+- sets `TERMINATE0 = (ceil(W/32)−1) << 18 | (ceil(H/32)−1)` when
+  `--term` is absent; an explicit `--term` still wins;
+- uses the **ceil** tile count: 1080 is 34 tiles, not 33, so the clip is
+  33 (the old `a.rt//32` floor gave 32). For powers of two ceil == floor,
+  so no existing `--rt`/`--rt-apple2` output changes;
+- relaxes the `--rt % 32` assert only when an apple option is set, so the
+  draw53 recipe `--rt W --rt-apple3 W,H` also accepts W = 1080.
+
+Dry-run: `--rt-apple3-check` proves the TERM word, the 33×59 clip and
+the 540/960 viewport, that `--rt-apple2` alone still sends clip 1×1 and
+TERM `0x40001`, that `--term` wins, and that `--rt 1080` no longer
+asserts.
+
+### 2. 1080×1920 buffer sizes (A2)
+
+The kext `0x43f60` (upstream `pvr_hwrt.c`) computes, with
+`t = ceil(W/32)`, `u = ceil(t/4)` per axis:
+
+    m_x = round_up(u_x, 4)          m_y = round_up(u_y, 4)
+    M   = m_x · m_y
+    header array  = 0x50 · M · U    (RT+0x10,  region-array bytes)
+    TPC / tails   = 0x80 · M · U    (RT+0x138, per-layer tail cache)
+    region data   = 5 · M dwords    (RT+0x20,  ISP_RGN = (5·M)>>2)
+
+`U = (32/utile_w)·(32/utile_h)` is the number of utiles per 32×32 tile.
+The kext's `RT+0x90/+0x94` are not a direct store: `ldp w6,w7,[x0,#0x90]`
+(at `0x43fbc`) is followed by `cinc w10,w9,eq` twice, i.e.
+**fx = 2 iff `[+0x90] == 0x10` else 1** (same for fy at `+0x94`), so
+`U = fx·fy` and the utiles are **16×16** unless something sets
+`+0x90/+0x94` to 32 — and no writer of `+0x90/+0x94` is visible in the
+kext text (the four `str w, [x, #0x90]` sites are unrelated objects)
+**[static]**. A 16×16 utile is also IMG's documented minimum (`MIN_TILE_SIZE_PX
+= 16·16` in upstream `agx_tilebuffer.c`), so **`U = 4` is the assumption to
+plan for: header 0xF000 and TPC 0x18000, which do NOT fit the script's
+0x8000 RGN/TAIL buffers**. The 128/256 runs did not fault, but a small
+triangle only touches the first region slice, so they do not discriminate
+**[device, non-discriminating]**. If `U = 1` (32×32 utiles) the 0x3C00/0x6000
+row holds. Treat this as **unknown until a full-screen run or a kernel
+capture says which**, and treat 0x8000 as **too small under `U = 4`**.
+
+**Widening the script buffers (not yet done, no default change needed).**
+Moving RGN/TAIL is possible without touching anything else: RGN sits at
+`gen+0x70000` with TAIL at `+0x78000`, and the region between `+0x8c000`
+(CSTACK) and `+0x100000` (end of the 1 MiB BO) is only used by
+`--ctx-bufs` (`+0x90000/+0x98000`). So RGN = `gen+0x68000` (size 0x10000)
+and TAIL = `gen+0x78000` (size 0x8000) fits `U = 4` at 1080×1920
+(0xF000 + 0x18000) **if** `--ctx-bufs` is not used with a full-screen
+target; a larger BO would be cleaner. This round keeps the 0x8000 layout
+so every existing vector stays byte-identical.
+
+| target | t_x,t_y | m_x,m_y | M | header | TPC/tails | region |
+|---|---|---|---|---|---|---|
+| 128×128 | 4,4 | 4,4 | 16 | 0x500 | 0x800 | 0x50 |
+| 256×256 | 8,8 | 4,4 | 16 | 0x500 | 0x800 | 0x50 |
+| 512×512 | 16,16 | 4,4 | 16 | 0x500 | 0x800 | 0x50 |
+| 1024×1024 | 32,32 | 8,8 | 64 | 0x1400 | 0x2000 | 0x140 |
+| 1080×1920 | 34,60 | 12,16 | 192 | **0x3C00** | **0x6000** | **0xF00** |
+
+**Verdict:** with `U = 1` the 0x8000 RGN and 0x8000 TAIL are enough
+(0x3C00 and 0x6000). With `U = 4` they are **not** (0xF000 > 0x8000 and
+0x18000 > 0x8000) — the 1080×1920 test must either read the header array
+back first (region bytes written per run) or use the widened buffers
+above. The region *data* (0xF00) and the mtile/mlist sizes below do not
+depend on `U`. The parameter buffer is 256
+pages of 0x1000; one page per macrotile, 192 ≤ 256, so it fits **[static
+formula + device 128/256]**. The PM mtile array is 16 entries with a
+step of `5·stride/2` 2-byte units; at 1080×1920 stride = 192, so
+16 × 480 = 7680 units = 15360 B, inside the script's 0x10000 MTILE. The
+mlist is M 8-byte entries (1536 B), inside 0x10000 MLIST.
+
+The earlier 1080×1920 run (draw48) completed, so the TA did not fault;
+with a small triangle it only touches a few region entries. A full-screen
+1080×1920 triangle writes the whole header array (0x3C00), still inside
+0x8000.
+
+### 3. The prog-4 store index: 16-bit truncation and the 32-bit fix (A3)
+
+draw55 at 512×512 wrote a pixel at image index 89 with the colour of
+source pixel (y = 128, x = 89). The source index is
+`128·512 + 89 = 65 625`; `65 625 mod 65 536 = 89`. The 256×256 run was
+clean because its largest index is 65 535 < 65 536 **[device draw54/55;
+arithmetic]**. So the effective element index is truncated to **16
+bits**, period 65 536 pixels (2^18 bytes), even though the `iadd` is
+32-bit. A byte-offset period is ruled out: the 256 run reached byte
+offset 262 140 with no wrap. This is a hardware/store-addressing
+property of the register store index, not the shader arithmetic
+**[hypothesis for the mechanism; the two runs fit only this period]**.
+
+The fix avoids the narrow index entirely: compute the byte offset in
+32-bit, add it to the **base register's low word**, and store with index
+0. This uses only the proven 32-bit `iadd` and a base-address store; it
+does not rely on a wider offset field. The old `--img` path is untouched.
+
+**New option `--img-big W,H[,XSR,YSR]`** (with `--frag-prog 4`):
+
+- own image BO at `general + 0x400000`, size
+  `round_up(W·H·4, 0x1000)` (1080×1920 = 8 294 400 → **0x7E9000**), filled
+  with `0xdeadbeef`;
+- asserts the size is ≤ 0x4000000 and that
+  `(IMG & 0xffffffff) + size ≤ 2^32`, so the low-word add cannot carry;
+- the FS computes `y·W + x` by shift-add (Horner over W's bits, so a
+  non-power-of-two W = 1080 works), multiplies by 4, adds that to the
+  base pair's low word, and does `store32(colour, base_pair, 0)`.
+
+The new dry-run vector `img-big-1080` shows the 0x7E9000-byte BO at
+`0x8000400000`; `imgbig-check` also proves the plain `--img` path still
+gets exactly one extra 1 MiB BO.
+
+### 4. The two real-output routes (B)
+
+#### 4.1 Fixed-function: the PBE descriptor and the EOT PDS
+
+AGXMetalA11's G10 encoder is
+`PBEStateEncoderGen4<kAGXRevG10>::StateFields`
+(`0x209d45004`...`0x209d453e8`); it builds a **24-byte** descriptor
+(word0 at +0, word1 at +8, word2 at +16) **[static]**. The fields,
+directly from that ctor:
+
+| word | bits | field | width |
+|---|---|---|---|
+| 0 | 2:0 | Dimension | 3 |
+| 0 | 3 | Layout/flag | 1 |
+| 0 | 11:5 | Channels | 7 |
+| 0 | 14:12 | Type | 3 |
+| 0 | 22:15 | Swizzle R,G,B,A | 2 each |
+| 0 | 36:23 | Width − 1 | 14 |
+| 0 | 50:37 | Height − 1 | 14 |
+| 0 | 51 | mipmapped | 1 |
+| 0 | 52, 53 | two flags (rotate/flip order [hypothesis]) | 1 each |
+| 0 | 55:54 | rotation | 2 |
+| 0 | 57:56 | samples | 2 |
+| 1 | 35:0 | Buffer VA >> 4 | 36 |
+| 1 | 38:36 | Buffer index | 3 |
+| 1 | 41:39 | mode | 3 |
+| 1 | 42 | swizzle flag | 1 |
+| 1 | 59:44 | stride/16 − 1 | 16 |
+| 1 | 60 | extra-buffer flag | 1 |
+| 2 | 35:0 | second Buffer VA >> 4 | 36 |
+
+This matches the G11 24-byte `PBE` struct in the Mesa `cmdbuf.xml` diff
+(Dimension/Layout/Channels/Type/swizzles/Width/Height/Samples/Mode,
+Buffer 36b@64 shr(4), Level, Buffer offset) — so **G10 Gen4 and G11 Gen5
+share the 24-byte layout** **[static]**. The A10 16-byte descriptor
+`fb05050a 00007e01 8000a000 80000000` is a different (A10/G9) layout;
+do not decode it with this table.
+
+How it reaches the hardware **[static]**:
+
+- `TextureGen2::pbeState` (`0x209d585b0`) calls the ctor at
+  `0x209d58764`; `FramebufferGen3`'s ctor (`0x209decdf8`) calls
+  `pbeState` twice (`0x209ded790`, `0x209ded8a8`) and copies the 24-byte
+  results into the framebuffer's PBE array.
+- `getEOTProgramVariant` (`0x209decc48`) returns one of four precompiled
+  EOT variants; variant **2** is the one the PBE path asks for
+  (`0x209e5d30c` / `0x209e5d350`, `w1 = 2`).
+- The variant carries a bitmask at +0x1a0 and the descriptors at
+  **+0x258 + 24·i**. `EndOfTileEmitter::emitEndOfTileArgumentsEarly`
+  (`0x209e6c588`) copies 0x80 bytes per selected descriptor into the EOT
+  PDS data buffer; `emitEndOfTileArgumentsLate` (`0x209e6c8f4`) emits the
+  state-loader entry (type 0xa) that points at that buffer.
+
+So the descriptor is **baked into the EOT program variant at compile
+time**, not written as a per-draw PPP state, and the EOT PDS is fed from
+it at flush time. An offline implementation must either reproduce that
+variant's descriptor array/PDS offset or add a PBE state block if a
+capture shows one; the layout above is no longer the blocker.
+
+#### 4.2 Descriptor-free: FS → tilebuffer → EOT → our store
+
+This route writes the tilebuffer with the FS image store and reads it
+back in the EOT, then stores to memory with our own `store32` — no PBE
+descriptor. Its state is the **tilebuffer configuration**, and our
+current recipe sends none of it:
+
+- G11 LoadShader word (`agx_usc_shader_g11_frag`): bytes/pixel in
+  8-byte units at 35:32; tile layout at 31:26 (47 = 32×32, 63 = 32×16,
+  54 = 16×16); tile bytes in 256-byte units at 23:16; has-tilebuffer
+  bit 8 **[static Mesa G11]**.
+- G11 PPP fragment block word 1: bits 15..31 are the tilebuffer words
+  the shader writes, all ones when the shader has a tilebuffer
+  **[static Mesa G11]**.
+- G10P `r32[9]` (0x11f70) = `tib` =
+  `ceil(utile_w·utile_h·samples·sample_size_B / 2048)`; a 32×32 RGBA8
+  single-sample tile is `ceil(4096/2048) = 2` **[static formula; r32[9]
+  = 2 alone was device-inert in draw21]**.
+
+Our defaults are `r32[9] = 0`, `--frag-hdr 2` (word1 tib bits 0) and
+LoadShader `0x1001f` (bit 8 = 0), so draw37's a6223 had no tilebuffer:
+the job completed with **0 pixels** and no fault **[device draw37]**.
+The FS write itself is the corpus pair **a6223** (10-byte image store,
+o1 = `0x8000_0000_0000_<mask><flag>`, RGBA mask 15, flag 0x04) +
+**a4301** (6-byte format/type pair); the EOT read is **a2767** (8-byte,
+o1 = 7, o2 = 16-bit register, o3 = component 0..15, high field a
+per-format size code 0x280/0x480/0xa40/0x1080/0x1880/0x1a80; 1428 of
+them in the EOT uber) **[corpus bg65/eot01]**. The plain TIB→memory
+store is not an a2767 or a 0x45 store: it is the fixed-function store
+configured by the descriptor, consistent with Mesa's G11 comment that
+the background/fragment programs do the image stores and the EOT does
+nothing **[corpus + static]**.
+
+To make this route work we need all three tilebuffer fields (tib,
+PPP word1, LoadShader), the a6223 write format, and an a2767-style read
+(or a simpler tilebuffer load) followed by our `store32`; a6223 has
+already failed once without them.
+
+#### 4.3 Ranking
+
+1. **Fixed-function PBE first.** The 24-byte descriptor is now fully
+   decoded and the EOT variant/PDS delivery is static and known; the
+   conversion, swizzle and stride are done in hardware, so there is no
+   tilebuffer write/read shader to get right. The remaining unknown is
+   the PDS offset/variant code (and whether a per-draw PBE block exists
+   after all), which is one address to find. Cost: a 24-byte descriptor
+   builder + the EOT PDS placement. Risk: moderate (wrong address → no
+   write, not a hang).
+2. **Descriptor-free second.** It needs three tilebuffer fields plus the
+   a6223 write (already 0 px once) plus an a2767 read decode plus a
+   custom store; more unknowns and more shader code, but it avoids the
+   PBE descriptor and reuses our proven `store32`. The `--img-big`
+   index fix is useful here as well.
+3. **Not recommended:** writing the PBE descriptor as a per-draw PPP
+   state. The encoder and emitter evidence says it is baked into the EOT
+   variant; no per-draw PBE block has been seen.
+
+#### 4.4 Varyings (C)
+
+The VS write side is proven (`st_var`, slots 0..3, w = 1.0; KB §4), and
+the OUTSEL/counts blocks are partly decoded, but the FS varying read
+(iter/ldcf) is still **[unknown]** (the ds-g10p fragment mains are
+6–14-byte utility kernels, not a varying reader). No new varying work
+this session; it remains a follow-up once the EOT store is real.
+
+### 4.5 The PBE probe options and what the device run must show
+
+Two additive options expose the fixed-function route to a device run
+without guessing anything the decode does not cover:
+
+- `--pbe-desc W,H` (with `--frag-prog 4 --ppp apple`): replaces the
+  fragment block's word 1 (+4) **and** the four words after it with the
+  24-byte descriptor + its `Buffer>>4`/stride continuation (the block
+  packed at block 0 +0x10..+0x1c; the block length is unchanged, so the
+  rest of the stream does not move). The descriptor is built by the new
+  `pbe_descriptor()` helper exactly per §4.1: dimension 2, channels 4,
+  `(W−1)<<23 | (H−1)<<37`, `va>>4` at word 1 bits 0..35, `stride/16−1`
+  at bits 44..59 (stride = 4·W), and `va>>4` again in word 2. A 256×256
+  RGBA8 descriptor at 0x8000400000 is
+  `ff800082 0001e020 0003f008 0001e020 00000008`. The FS is turned into
+  an empty barrel (it stores nothing): the PBE route's write is the EOT's
+  job, and the test has to attribute pixels to the EOT, not the FS.
+- `--pbe-capture` moves the descriptor's VA to a 24-byte in-BO buffer
+  (buf+0xe0200) and `--eot-pbe` makes the EOT store its sr0..sr11 as
+  twelve 4-byte words at buf+0xe0300. If the EOT PDS really carries the
+  PBE descriptor, one of those registers is the fragment block's word 1
+  and the read-back equals `ff800082` (or `7f800082` for 256). If all
+  twelve stay `deadbeef`, the EOT's PDS does not carry it and the probe
+  registers (sr0..11) are the next question.
+
+These are probes, not the decoded route: the EOT variant's own PDS
+offset (variant+0x258 array → PDS, §4.1) is still **[unknown]**, and the
+device run is what ranks this route against the descriptor-free one.
+
+### 5. Script and dry-run changes (D3)
+
+`device/g10p-ta.py`, additive (defaults byte-identical):
+
+- `--rt-apple3 W,H` (§1): macrotile math from `--rt-apple2`, `W,H`
+  clip+viewport with ceil tile counts, TERM0 unless `--term` is given,
+  `--rt` assert relaxed only when an apple option is set.
+- `--img-big W,H[,XSR,YSR]` (§3): size-checked full-frame image BO and
+  the base-low-word-add 32-bit index; `--img` unchanged.
+- the `--rt-apple2` clip stays `a.rt//32` (floor), so its output is
+  unchanged; only `--rt-apple3` uses the ceil count.
+- `--pbe-desc W,H`, `--pbe-capture`, `--eot-pbe` (§4.5), plus the
+  `pbe_descriptor()` builder and a `parse_args()` entry point so every
+  NEXT-TESTS recipe is run through argparse in the dry run.
+- the image BO is one 1 MiB object at `gen+0x400000`; `--img-big`
+  replaces it with the size-checked `round_up(W·H·4, 0x1000)` one at the
+  same address (≤ 1 MiB, asserted), so the `--eot-*`/`--pbe-*` probe
+  buffers at `+0xe0000..+0xf0000` are always inside it.
+
+`tools/g10p_ta_dryrun.py`:
+
+- new vectors: `rt-apple3-1080`, `rt-apple3-term`, `img-big-1080`,
+  `img-big-odd`, and the six exact `ninth-*` NEXT-TESTS recipes (all run
+  through argparse and the in-memory fakes);
+- new checks `--rt-apple3-check` and `--imgbig-check` (TERM/clip/viewport,
+  `--term` precedence, `--rt 1080`, the 0x7E9000 BO at 0x8000400000, and
+  the untouched 1 MiB `--img` path);
+- equivalence against `b908951`: the four new vectors `SKIP` on the old
+  script; **every common vector hashes identically** (record and 1 MiB
+  buffer); `--r64-check`, `--taj2-check`, `--s3d-check`,
+  `--rt-apple2-check`, `py_compile` and `g10p_isa/run-tests.sh` pass.
+
+### 6. Still open
+
+- Does a real G10P capture contain a per-draw PBE state block, or only
+  the EOT-variant descriptor? The emitter says the latter; a capture
+  would settle it.
+- The exact EOT PDS offset for the PBE descriptor array (the emitter
+  copies 0x80 bytes from variant+0x258+24i, but the PDS base is chosen
+  by the framebuffer).
+- `U` for the A2 sizing (32×32 vs 16×16 utiles); 0x8000 is enough only
+  if `U = 1`.
+- The 16-bit store-index mechanism (§3) is an arithmetic fit, not a
+  register decode; a 512 run with the fix is the discriminator.
+- FS varying read (iter/ldcf) encoding.
+

@@ -156,6 +156,100 @@ VECTORS = [
     ('rt-apple2-override', [
         '--frag-regs', '--geom', '--rt-apple2', '1024,1024',
         '--r32', '7=99', '--f32', '8=0x1234', '--draw', '3', '--ppp', 'apple']),
+    # ninth-session vectors: --rt-apple3 (TERMINATE0 + W,H clip/viewport) and
+    # --img-big (a size-checked full-frame image BO with a 32-bit store index)
+    ('rt-apple3-1080', [
+        '--frag-regs', '--geom', '--rt-apple3', '1080,1920', '--draw', '3',
+        '--ppp', 'apple']),
+    ('rt-apple3-term', [
+        '--frag-regs', '--geom', '--rt-apple3', '256,128', '--term', '0x70007',
+        '--draw', '3', '--ppp', 'apple']),
+    ('img-big-1080', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '4',
+        '--img-big', '1080,1920,80,81']),
+    ('img-big-odd', [
+        '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+        '--frag-prog', '4', '--img-big', '3,5']),
+    # the sixth-round NEXT-TESTS commands (ninth session): every recipe is run
+    # here through argparse and the in-memory fakes, so a typo cannot reach
+    # the device.  The image BO and fragment program lengths are checked by
+    # imgbig_check/rt_apple3_check; these vectors are the exact commands.
+    ('ninth-rt128', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '128,128', '--frag-prog', '4',
+        '--img', '128,80,81', '--img-out', '/tmp/opencode/ninth-rt128.bin']),
+    ('ninth-rt256', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '256,256', '--frag-prog', '4',
+        '--img', '256,80,81', '--img-out', '/tmp/opencode/ninth-rt256.bin']),
+    ('ninth-rt256x128', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '256,128', '--frag-prog', '4',
+        '--img-big', '256,128,80,81', '--img-out', '/tmp/opencode/ninth-256x128.bin']),
+    ('ninth-img512', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '512,512', '--frag-prog', '4',
+        '--img-big', '512,512,80,81', '--img-out', '/tmp/opencode/ninth-img512.bin']),
+    ('ninth-img1080-256', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '256,256', '--frag-prog', '4',
+        '--img-big', '1080,1920,80,81',
+        '--img-out', '/tmp/opencode/ninth-img1080-256.bin']),
+    ('ninth-1080-full', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '1080,1920', '--frag-prog', '4',
+        '--img-big', '1080,1920,80,81',
+        '--img-out', '/tmp/opencode/ninth-1080-full.bin']),
+    # the PBE (fixed-function) route probe (ninth session, D1 4.1): the FS
+    # stores nothing, the descriptor sits in fragment block word 1+0x10..+0x18
+    # and the EOT reads the descriptor's sr0..5 into buf+0xe0300
+    ('pbe-desc', [
+        '--frag-regs', '--frag-bufs', '4,5,6,7', '--bg-eot', '--progs',
+        '--geom', '--draw', '3', '--vdm-state', '0x48004000,2,4',
+        '--ppp', 'apple', '--f32', '11=0x300', '--rt-apple3', '256,256',
+        '--frag-prog', '4', '--pbe-desc', '256,256', '--eot-pbe',
+        '--img-big', '256,256,80,81']),
+    ('pbe-tib', [
+        '--frag-regs', '--frag-bufs', '4,5,6,7', '--bg-eot', '--progs',
+        '--geom', '--draw', '3', '--vdm-state', '0x48004000,2,4',
+        '--ppp', 'apple', '--f32', '11=0x300', '--rt-apple3', '256,256',
+        '--frag-prog', '4', '--pbe-desc', '256,256', '--eot-pbe',
+        '--ls-or', '0x100211e10', '--img-big', '256,256,80,81']),
+    ('tib-desc', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs',
+        '--geom', '--draw', '3', '--vdm-state', '0x48004000,2,4',
+        '--ppp', 'apple', '--f32', '11=0x300', '--rt-apple3', '512,512',
+        '--frag-prog', '4', '--pbe-desc', '512,512', '--eot-pbe',
+        '--ls-or', '0x100211e10', '--img-big', '512,512,80,81']),
+    ('ninth-1080-a3', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
+        '--count', '--rt-apple3', '1080,1920', '--frag-prog', '4',
+        '--img-big', '1080,1920,80,81',
+        '--img-out', '/tmp/opencode/ninth-1080-a3.bin']),
 ]
 
 
@@ -178,6 +272,41 @@ class FakeOS:
     def write(self, fd, data):
         self.written.append(bytes(data))
         return len(data)
+
+    def close(self, fd):
+        pass
+
+
+class _FakeFile:
+    """The builtin open() replacement for --img-out: keeps the bytes only."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def __call__(self, path, mode='r'):
+        if 'b' not in mode:
+            return open(path, mode)
+        rec = bytearray()
+        self.files[path] = rec
+
+        class _W:
+            def __init__(self, rec):
+                self.rec = rec
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def write(self, data):
+                self.rec += bytes(data)
+                return len(data)
+
+            def close(self):
+                pass
+
+        return _W(rec)
 
     def close(self, fd):
         pass
@@ -239,24 +368,39 @@ def install_fakes(mod):
     return bos, fake_os
 
 
-def digest_vector(script, argv):
+def run_vector(script, argv):
+    """Run one vector; return (module, BOs, record bytes, main 1 MiB BO)."""
     mod = load_script(script)
     bos, fake_os = install_fakes(mod)
-    saved = sys.argv
+    saved, saved_open = sys.argv, mod.__dict__.get('open')
+    files = {}
+    fake_open = _FakeFile(files)
     sys.argv = ['g10p-ta.py'] + argv
+    mod.open = fake_open
     try:
         rc = mod.main()
     finally:
         sys.argv = saved
+        mod.open = saved_open
+    mod.last_files = files
     if rc:
         raise SystemExit('main() returned %r for %r' % (rc, argv))
     # the 1 MiB main buffer is created first; --frag-prog 3/4/5 and
-    # --eot-store W add a second 1 MiB image BO at general+0x400000
+    # --eot-store W add a second image BO at general+0x400000
     buf = [b for b in bos if b.size == mod.BO_SIZE][:1]
     if len(buf) != 1:
         raise SystemExit('expected one %#x-byte BO, got %d' % (mod.BO_SIZE, len(bos)))
     rec = b''.join(fake_os.written)
-    return hashlib.sha256(rec).hexdigest(), hashlib.sha256(bytes(buf[0].map)).hexdigest(), rec
+    return mod, bos, rec, buf[0]
+
+
+def digest_vector(script, argv):
+    mod, _, rec, buf = run_vector(script, argv)
+    # the --img-out bytes are part of a vector's result (they are where the
+    # device's image would be written), so a recipe switch changes the hash
+    outs = b''.join(b'%s:%s' % (k.encode(), bytes(v)) for k, v in sorted(getattr(mod, 'last_files', {}).items()))
+    return (hashlib.sha256(rec).hexdigest(), hashlib.sha256(bytes(buf.map)).hexdigest(),
+            hashlib.sha256(outs).hexdigest()), rec
 
 
 def r64_check(script):
@@ -264,7 +408,7 @@ def r64_check(script):
     ok = True
 
     def words(argv):
-        _, _, rec = digest_vector(script, argv)
+        _, rec = digest_vector(script, argv)
         if len(rec) < 448:
             raise SystemExit('record too short: %d' % len(rec))
         return struct.unpack_from('<11Q', rec, 40)
@@ -286,8 +430,8 @@ def r64_check(script):
             print('FAIL: --r64 changed regs64[%d]: %#x -> %#x' % (i, w0[i], w1[i]))
             ok = False
     # --unit-size changes only the per-unit entries
-    _, _, r0 = digest_vector(script, base)
-    _, _, r1 = digest_vector(script, base + ['--unit-size', '0x4000'])
+    _, r0 = digest_vector(script, base)
+    _, r1 = digest_vector(script, base + ['--unit-size', '0x4000'])
     u0 = struct.unpack_from('<3Q', r0, 8 + 32 + 88)
     u1 = struct.unpack_from('<3Q', r1, 8 + 32 + 88)
     if any((a & ~0xffffffff) != (b & ~0xffffffff) for a, b in zip(u0, u1)):
@@ -307,7 +451,7 @@ def taj2_check(script):
     base = ['--geom', '--draw', '3', '--ppp', 'apple']
 
     def record(argv):
-        _, _, rec = digest_vector(script, argv)
+        _, rec = digest_vector(script, argv)
         return rec
 
     r0 = record(base)
@@ -367,7 +511,7 @@ def s3d_check(script):
     base = ['--geom', '--draw', '3', '--ppp', 'apple']
 
     def record(argv):
-        _, _, rec = digest_vector(script, argv)
+        _, rec = digest_vector(script, argv)
         return rec
 
     r0 = record(base)
@@ -414,12 +558,115 @@ def s3d_check(script):
 R32_OFF, F32_OFF, F64_OFF = 8, 208, 272
 
 
+def _find_block(mod, buf, first, count, lo=0x100, hi=0x500):
+    """Find a PPP block (written at STREAM+0x100...) by its first word."""
+    for off in range(lo, hi, 4):
+        if struct.unpack_from('<I', buf.map, mod.STREAM + off)[0] == first:
+            return struct.unpack_from('<%dI' % count, buf.map, mod.STREAM + off)
+    return None
+
+
+def rt_apple3_check(script):
+    """Check --rt-apple3's TERMINATE0 and non-square clip/viewport block."""
+    ok = True
+    base = ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple']
+
+    mod, bos, rec, buf = run_vector(script, base + ['--rt-apple3', '1080,1920'])
+    r32 = struct.unpack_from('<8I', rec, R32_OFF)
+    f32 = struct.unpack_from('<15I', rec, F32_OFF)
+    f64 = struct.unpack_from('<19Q', rec, F64_OFF)
+    want_ppp = ((1920 - 1) << 16) | (1080 - 1)          # PPP_SCREEN
+    if (r32[3], r32[4], f32[8], f64[17]) != (want_ppp, 0x3b021, 0xc0010, 240):
+        print('FAIL: --rt-apple3 macrotile regs %#x %#x %#x %#x'
+              % (r32[3], r32[4], f32[8], f64[17]))
+        ok = False
+
+    want_term = ((1080 + 31) // 32 - 1) << 18 | ((1920 + 31) // 32 - 1)
+    term = _find_block(mod, buf, 0x02000000, 3)
+    if term != (0x02000000, want_term, 0):
+        print('FAIL: --rt-apple3 TERMINATE0 block %r, expected %#x'
+              % (term, want_term))
+        ok = False
+
+    clip = _find_block(mod, buf, 0xc00, 9)
+    exp = (0xc00, 33, 59, 540.0, 960.0, 540.0, -960.0, 0.0, 1.0)
+    if clip is None or tuple(clip[:3]) != exp[:3] or \
+            struct.unpack('<6f', struct.pack('<6I', *clip[3:])) != exp[3:]:
+        print('FAIL: --rt-apple3 clip/viewport block %r' % (clip,))
+        ok = False
+
+    # --rt-apple2 alone must keep its old square clip and default TERMINATE0
+    mod2, _, _, buf2 = run_vector(script, base + ['--rt-apple2', '1080,1920'])
+    term2 = _find_block(mod2, buf2, 0x02000000, 3)
+    clip2 = _find_block(mod2, buf2, 0xc00, 9)
+    if term2 is None or term2[1] != 0x00040001:
+        print('FAIL: --rt-apple2 TERMINATE0 changed: %r' % (term2,))
+        ok = False
+    if clip2 is None or tuple(clip2[:3]) != (0xc00, 1, 1):
+        print('FAIL: --rt-apple2 clip changed: %r' % (clip2,))
+        ok = False
+
+    # an explicit --term wins over --rt-apple3
+    mod3, _, _, buf3 = run_vector(script, base + ['--rt-apple3', '1080,1920',
+                                                  '--term', '0x12345'])
+    term3 = _find_block(mod3, buf3, 0x02000000, 3)
+    if term3 is None or term3[1] != 0x12345:
+        print('FAIL: --term did not win over --rt-apple3: %r' % (term3,))
+        ok = False
+
+    # the draw53 recipe `--rt W --rt-apple2 W,H` must also accept a W that is
+    # not a multiple of 32 when an apple option derives the geometry
+    try:
+        mod4, _, _, buf4 = run_vector(script, base + ['--rt', '1080',
+                                                      '--rt-apple3', '1080,1920'])
+    except AssertionError as e:
+        print('FAIL: --rt 1080 + --rt-apple3 asserted: %s' % (e,))
+        ok = False
+    else:
+        clip4 = _find_block(mod4, buf4, 0xc00, 9)
+        if clip4 is None or tuple(clip4[:3]) != (0xc00, 33, 59):
+            print('FAIL: --rt 1080 --rt-apple3 clip %r' % (clip4,))
+            ok = False
+
+    print('rt-apple3-check: %s (TERM %s, clip 33x59, --rt-apple2 untouched)'
+          % ('ok' if ok else 'FAILED', '%#x' % term[1] if term else '-'))
+    return 0 if ok else 1
+
+
+def imgbig_check(script):
+    """Check --img-big's size-checked BO and the untouched 1 MiB path."""
+    ok = True
+    base = ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+            '--frag-prog', '4']
+
+    mod, bos, rec, buf = run_vector(script, base + ['--img-big', '1080,1920'])
+    isz = (1080 * 1920 * 4 + 0xfff) & ~0xfff
+    big = [b for b in bos if b.size == isz]
+    if len(big) != 1 or big[0].addr != 0x8000400000:
+        print('FAIL: --img-big BOs %r' % ([(hex(b.addr), hex(b.size)) for b in bos],))
+        ok = False
+    elif (big[0].addr & 0xffffffff) + 1080 * 1920 * 4 > 0x100000000:
+        print('FAIL: --img-big base low word + offset carries')
+        ok = False
+
+    # the old --img path must still get exactly one extra 1 MiB image BO
+    _, bos2, _, _ = run_vector(script, base + ['--img', '64,80,81'])
+    if len([b for b in bos2 if b.size == 0x100000]) != 2:
+        print('FAIL: plain --img image BO changed (%d 1 MiB BOs)'
+              % len([b for b in bos2 if b.size == 0x100000]))
+        ok = False
+
+    print('imgbig-check: %s (%#x B BO at %#x, plain --img untouched)'
+          % ('ok' if ok else 'FAILED', isz, 0x8000400000))
+    return 0 if ok else 1
+
+
 def rt_apple2_check(script):
     """Check --rt-apple2's macrotile values against the kext 0x43f60 table."""
     ok = True
 
     def regs(argv):
-        _, _, rec = digest_vector(script, argv)
+        _, rec = digest_vector(script, argv)
         r32 = struct.unpack_from('<8I', rec, R32_OFF)
         f32 = struct.unpack_from('<15I', rec, F32_OFF)
         f64 = struct.unpack_from('<19Q', rec, F64_OFF)
@@ -468,6 +715,10 @@ def main():
                     help='also check the --s3d (S3D2, fragment-command) overrides')
     ap.add_argument('--rt-apple2-check', action='store_true',
                     help='also check --rt-apple2 against the kext 0x43f60 table')
+    ap.add_argument('--rt-apple3-check', action='store_true',
+                    help='also check --rt-apple3 TERMINATE0 and its clip/viewport')
+    ap.add_argument('--imgbig-check', action='store_true',
+                    help='also check --img-big BO size/address and the old --img path')
     a = ap.parse_args()
     if not os.path.exists(a.script):
         raise SystemExit('no such script: %s' % a.script)
@@ -475,8 +726,8 @@ def main():
     sys.path.insert(0, HERE)       # g10p-uapi.py imports g10p_asm from tools/
     for name, argv in VECTORS:
         try:
-            rec, buf, _ = digest_vector(a.script, argv)
-            print('%-14s record=%s buf=%s' % (name, rec, buf))
+            (rec, buf, outh), _ = digest_vector(a.script, argv)
+            print('%-14s record=%s buf=%s out=%s' % (name, rec, buf, outh))
         except SystemExit as e:
             # vectors newer than the script under test (equivalence diffs
             # against an older base): report and keep going
@@ -492,6 +743,10 @@ def main():
         rc |= s3d_check(a.script)
     if a.rt_apple2_check:
         rc |= rt_apple2_check(a.script)
+    if a.rt_apple3_check:
+        rc |= rt_apple3_check(a.script)
+    if a.imgbig_check:
+        rc |= imgbig_check(a.script)
     return rc
 
 
