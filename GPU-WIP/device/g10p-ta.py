@@ -138,6 +138,8 @@ def main():
     ap.add_argument('--f32', default='', help='fragment (Start3D) regs32 overrides i=v,... applied last')
     ap.add_argument('--frag-ls-layout', type=lambda x: int(x, 0), default=None, help='with --frag-prog 2: G11-style fragment shader word: clear bit 8 and bits 16..35, set this tile layout code at bit 26 (G11: 47 = 32x32, 63 = 32x16, 54 = 16x16)')
     ap.add_argument('--frag-w3', type=lambda x: int(x, 0), default=None, help='with --frag-prog: fragment block word 3 (default ESL >> 32; G11: varying table USC address); -1 = a zeroed 0x40-byte table at code+0x2f00')
+    ap.add_argument('--vcounts', default='', help='with --ppp apple: emit the G11 varying-counts PPP block {0xC0000, counts_32, counts_16} before the VS token (e.g. 0,0)')
+    ap.add_argument('--scissor', action='store_true', help='with --frag-bufs 4,5: write a full-target G11-style scissor entry {max_x,min_x,max_y,min_y} u16s at f64[4] (entry 0; 8-byte entries)')
     ap.add_argument('--frag-pres', type=lambda x: int(x, 0), default=0xc0, help='fragment block presence word (default 0xc0)')
     ap.add_argument('--frag-blk', default='', help='with --ppp apple: 5-word fragment program block first: presence,w1,buf_offset(0 = VA 0),w4')
     ap.add_argument('--ppp-bad', action='store_true', help='PPP state address = unmapped (base + 0x7f00000) to see whether it is fetched')
@@ -176,7 +178,7 @@ def main():
         if a.draw and a.ppp:
             # defaults = AGXMetalA11 render-context init (0x209d4ebd0..): ISPCTL bpres, ISPA/B front = back
             o = dict(ispctl=0x40000, ispa=0x002e0f00, ispb=0x0e000000, outsel=0x04000000, pppctrl=0x4a0, vp=1,
-                     wclamp=0x1e3ce508, back=1, clip=1, vary=1)
+                     wclamp=0x1e3ce508, back=1, clip=1, vary=1, dsc=0)
             apple = a.ppp.strip("'\"").split(',')[0] == 'apple'
             for kv in (x for x in a.ppp.strip("'\"").split(',') if '=' in x):
                 k_, v_ = kv.split('=')
@@ -212,7 +214,15 @@ def main():
                          [0x1f, o['ispctl'], o['ispa'], o['ispb'], o['ispa'], o['ispb']],
                          [0xc00, 1, 1] + list(fv),
                          [0x210000, o['wclamp'], o['pppctrl']],
-                         [0x20, 0]]
+                         [0x20, o['dsc']]]
+                if a.vcounts:
+                    # G11 emits {presence bits 18|19, counts_32, counts_16} with
+                    # every VS state (mesa#44 agx_g11_encode_ppp); ours goes last
+                    # before the terminate so the VS token follows it
+                    c32, c16 = (int(x, 0) for x in a.vcounts.split(','))
+                    assert 0 <= c32 <= 0xffffffff and 0 <= c16 <= 0xffffffff
+                    blks.append([0xC0000, c32, c16])
+                    print('varying counts: %08x %08x' % (c32, c16), flush=True)
                 blks.append([0x02000000, 0x00040001, 0])
                 pre, off = [], 0x100
                 for i, b in enumerate(blks):
@@ -346,6 +356,13 @@ def main():
         print('fragment r64[%d] -> buffer %#x' % (i, f64[i]), flush=True)
         if k == 0 and a.fbuf_pattern:
             struct.pack_into('<2048Q', buf.map, 0xc0000, *[0x60000000 + 8 * j for j in range(2048)])
+    if a.scissor:
+        # G11 scissor entries are 8 bytes {max_x, min_x, max_y, min_y} u16s
+        # (G13's 16-byte SCISSOR without the Z range); the dsc block indexes
+        # entry 0, so entry 0 must be a full-target rect, not zeroes
+        assert f64[4] == base + 0xc0000, '--scissor needs --frag-bufs 4,5'
+        struct.pack_into('<4H', buf.map, 0xc0000, 0x7fff, 0, 0x7fff, 0)
+        print('scissor array: entry 0 = full target at %#x' % f64[4], flush=True)
     if a.r17 is not None:
         f64[17] = (base + a.r17) >> 2 if a.r17 >= 0x1000 else a.r17
         print('0x16048 = %#x' % f64[17], flush=True)

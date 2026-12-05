@@ -61,6 +61,56 @@ VECTORS = [
     ('cmd-override', [
         '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
         '--cmd', '0x474=1,0x4c0=0x5a5a0000']),
+    # fragment-side vectors (fifth session; the addendum baseline with the
+    # discard-free VS token and the FS probe on top)
+    ('frag-w3-table', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--frag-w3', '-1']),
+    ('frag-pres-180', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--frag-pres', '0x180']),
+    ('frag-hdr-tib', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--frag-hdr', '0xffff8002']),
+    ('osel-bit16', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--ppp', 'apple,outsel=0x10000']),
+    ('f64-f32-frag', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--f64', '7=0xc000,8=0x400000000040', '--f32', '9=1,13=1']),
+    ('vcounts', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--vcounts', '0,0']),
+    ('scissor', [
+        '--frag-regs', '--frag-bufs', '4,5', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--scissor', '--vcounts', '0,0']),
+    ('dsc-index', [
+        '--frag-regs', '--frag-bufs', '4,5', '--bg-eot', '--progs', '--geom',
+        '--r16-mtile', '--post-compute', '--vs0', '3',
+        '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '2',
+        '--scissor', '--ppp', 'apple,dsc=0']),
 ]
 
 
@@ -278,8 +328,15 @@ def main():
 
     sys.path.insert(0, HERE)       # g10p-uapi.py imports g10p_asm from tools/
     for name, argv in VECTORS:
-        rec, buf, _ = digest_vector(a.script, argv)
-        print('%-14s record=%s buf=%s' % (name, rec, buf))
+        try:
+            rec, buf, _ = digest_vector(a.script, argv)
+            print('%-14s record=%s buf=%s' % (name, rec, buf))
+        except SystemExit as e:
+            # vectors newer than the script under test (equivalence diffs
+            # against an older base): report and keep going
+            print('%-14s SKIP (%s)' % (name, str(e).strip()[:60] or 'option unknown'))
+            if a.script == DEFAULT_SCRIPT:
+                raise
     rc = 0
     if a.r64_check:
         rc |= r64_check(a.script)

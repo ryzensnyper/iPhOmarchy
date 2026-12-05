@@ -1,211 +1,199 @@
-# NEXT-TESTS — the StartTA words we still zero, ranked
+# NEXT-TESTS — the fragment side for a binned primitive, ranked
 
-Prepared 2026-12-05 from the offline decode in
-`kb/A11-GPU-G10P-RENDER.md` § "StartTA command, every field". The register
-side is proven (draw12) and is not the blocker; what we have never sent is
-the rest of the firmware StartTA command: the useq words outside the
-R32/R64 arrays and the cmd+0x474/cmd+0x56c blocks. The decode found the
-words the 0x22 handler really reads and one register it builds from them
-(RGX 0x10208), plus a per-unit state record seeded from the free list's
-first word. Every test below is a TAJ2 tail (`--sta` / `--cmd`) on top of
-the same baseline that runs but bins nothing.
+Prepared 2026-12-05 (fifth offline round, updated after draw17–23).
+Binning works (draw15: the VS token had rasterizer discard set;
+`--vdm-state 0x48004000,2,4`). The fragment job now visits a binned tile
+and the parameter buffer holds real TA output (the ISP state page and
+per-tile control streams — decoded in the KB § "(c1)"), but the
+fragment-shader probe records **0 hits**: the ISP has our ESL pointer and
+never launches the FS. Every test below aims at that launch.
 
-**Kernel + script prerequisites** (this round): kernel branch
-`debug/t8015-ta-fields` (commit `542caa5ad39e`, patch
-`0001-DEBUG-drm-imagination-apple-TAJ2-user-space-override.patch` in the
-handover folder) and `g10p-ta.py` with `--sta`/`--cmd`. The TAJ2 record is
-the old 448-byte TAJ1 body plus a tail; a plain TAJ1 record still works, so
-the old commands are unchanged.
+**No kernel change is needed for any test here** — they are all
+control-stream or fragment-register value changes that `g10p-ta.py`
+reaches. The `debug/t8015-ta-fields` kernel (TAJ2 `--sta`/`--cmd`) stays
+as is.
 
-**Already run — do not repeat.** draw08a–e, draw09a–h, draw10a–c, draw11a–d
-(stream shape, OUTSEL, varyings, point/line topologies, full-screen
-triangle, PPP_CTRL 0, TE_MTILE 1–3, fragment block, R32 permutations), the
-differential round's T1–T6 and draw12a–12i (`--r64 9=0`, unit size,
-R64[4]/[5] packings, R64[0], R64[6]) — none binned, no hangs.
+**Success** for every test: the `FS A[sr0] = sr1+0x20: N hits` lines (and
+`FS B…`/`FS lin_id`) report **N > 0** while the run stays non-hanging
+(TA + fragment + post-render compute all complete, canary word
+`0x11111111` alive).
 
-**Baseline (common to every test; note `--vs-pos` is unquoted — `gpu-ta.sh`
-expands `$TA_ARGS` unquoted):**
+**Baseline (every test starts from this; `--vs-pos` unquoted —
+`gpu-ta.sh` expands `$TA_ARGS` unquoted):**
 
     cd ~/iPhOmarchy/GPU-WIP/device
     sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
         --geom --r16-mtile --post-compute \
         --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple
+        --draw 3 --ppp apple --vdm-state 0x48004000,2,4 --frag-prog 2
 
-What "binned" means in our dump (any one of these):
+    TA_ARGS='<the same args>' sh /run/t/gpu-ta.sh
 
-- the 32 region headers at `base+0x70000` stop matching the empty pattern
-  (below) — a non-zero primitive count or region size in any header;
-- non-zero data in the PM data pages (the parameter buffer the free list
-  maps) or in the vertex heap table at `base+0x30000` (PM slot +0xb0 →
-  RGX 0x145f8), which stays zero today;
-- the new `unit state` dump in dmesg showing a record the FinalizeTA
-  handler rewrote with stamps for a unit that actually binned.
+The baseline's `PPP block 0` line must print
+`000000c0 00000002 00002808 0000002c 00000000` (the fragment block) and
+`VDM state: 48004000 00000002 00000800 00000004` (discard off). argparse
+keeps only the **last** copy of a repeated option, so overrides are
+comma-separated inside one option (`--ppp apple,outsel=0x10000`, never a
+second `--ppp`; `--frag-bufs 4,5`, never two `--frag-bufs`).
 
-Empty region-header pattern after the TA (this is "not binned"):
-
-    regions+0000 00000020 00002000 00600000 60000000 00000000 00000060 00006000 00600000
-    regions+0020 60000000 00000000 00000060 00006000 00600000 60000000 00000000 00000060
-    regions+0040 00006000 00600000 60000000 00000000 00000020 0000b000 00600000 70000000
-
-Always check the first line prints `control: … word 0x11111111`; if the
-canary is dead, stop and reboot.
-
-Risk levels: **low** = a useq/cmd word changes that the handler reads as a
-value; the job may complete, be skipped or fault, and the existing recovery
-(watch the stamp, then the post-render compute) covers it. **medium** = the
-change makes the firmware read a different address or take a code path we
-have never executed; a fault is an acceptable, informative outcome. **high**
-= reserved for deliberate fault probes; none of the tests below needs one.
-
-The TAJ2 record appears in the script's `taj2:` line, e.g.
-`taj2: useq@0x1c=0x1 cmd@0x474=0x1`, and the kernel ignores the tail for the
-fragment job, so `--frag` runs behave as before on the 3D side.
+**Already run — do not repeat.** draw08a–e, draw09a–h, draw10a–c,
+draw11a–d (stream shape, OUTSEL 0, varyings, topologies, full-screen
+triangle, PPP_CTRL 0, TE_MTILE 1–3, fragment block, R32 permutations);
+the differential round's T1–T6 and draw12a–i; draw13-1..11 (StartTA
+fields via TAJ2); draw14-1..4 (`--ctx-bufs`/`--r64 0` with discard on);
+draw15-1/2 (the discard fix — **binning**); draw16-1/2 (FS probe = 0
+hits); **draw17–23**: OUTSEL bit 16 (inert), fragment presence 0x180
+(**hangs the TA — G10 is 0xc0**), `--frag-w3 -1` zeroed varyings table
+(inert), ISP control 0/0x200/0x10000 (inert), `--r18` 0x100/0x200
+(fragment job times out; **0x10038 must match the TA's 0x10140**; 0/0 is
+consistent), `--f32 9=2` and `--f64 17=0x100000014` (no change),
+`--frag-ls-layout` 47/54 and `--frag-hdr 0` (no change), `--count` (bg/EOT
+run on 2 tiles with binning — the FS never launches).
 
 ---
 
-## 1. T1 — RGX 0x10208 low 6 bits, via useq +0x24 (rank 1, risk low)
+## 1. T1 — scissor/depth-bias array bases (rank 1, risk low)
 
-**D1 row:** useq+0x24 (`[[TA+0x248]+4]` for Apple, 0 for us) →
-`RGX 0x10208 = (useq[+0x1c] << 8) | (useq[+0x24] & 0x3f)` (fw e188..e194).
-The only StartTA-driven register where we knowingly write 0 and Apple writes
-a draw-derived value; it sits in the 0x101xx block next to the PPP
-registers.
+**D1 row:** 3D R64[4]/[5] (RGX 0x15108/0x15100) = the G11
+`isp_scissor_base`/`isp_dbias_base`; ours are 0 while the dsc block
+`{0x20, 0}` indexes entry 0 — with G11 semantics the ISP reads entry 0
+from address 0. `--frag-bufs 4,5` maps zeroed 16 KiB buffers into those
+slots and `--scissor` fills entry 0 with a full-target rect
+`{max_x=0x7fff, min_x=0, max_y=0x7fff, min_y=0}` (8-byte G11 entries; a
+zeroed entry would be an empty scissor). This **replaces** the baseline's
+`--frag-bufs 16`.
+
+    sudo python3 g10p-ta.py --frag-regs --frag-bufs 4,5 --bg-eot --progs \
+        --geom --r16-mtile --post-compute \
+        --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
+        --draw 3 --ppp apple --vdm-state 0x48004000,2,4 --frag-prog 2 \
+        --scissor
+
+Expected: `fragment r64[4] -> buffer …c0000`, `fragment r64[5] -> buffer
+…c4000`, `scissor array: entry 0 = full target`.
+
+- **FS hits > 0:** the ISP needed the arrays; keep the buffers.
+- **No change:** either the G10's 0x15108/0x15100 are not scissor/bias
+  bases, or scissor-enable is off in the G10 control word (0x40000) and
+  the arrays are unread — go to T2.
+- **Fault:** the bases are live and something else in the entry layout is
+  wrong; the fault VA names the read.
+
+## 2. T2 — the varying-counts block (rank 2, risk low)
+
+**D1 row:** G11 emits `{0xC0000, counts_32, counts_16}` with every VS
+state; we emit none. `--vcounts 0,0` adds it (3 words) immediately before
+the VS token.
+
+    sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
+        --geom --r16-mtile --post-compute \
+        --vs0 3 --vs-pos -1.0,-1.0;-1.0,1.0;1.0,-1.0 \
+        --draw 3 --ppp apple --vdm-state 0x48004000,2,4 --frag-prog 2 \
+        --vcounts 0,0
+
+Expected: a new `PPP block 6 … 000c0000 00000000 00000000` and the
+terminate block becoming block 7 (the stream framing shifts by one
+block).
+
+- **FS hits > 0:** the ISP needed the counts block present.
+- **No change:** inert (expected for zero varyings); keep it out.
+
+## 3. T3 — the zero 3D fragment registers (rank 3, risk low)
+
+**D1 rows:** f64[7] (0x15020) = G11's `0xc000 | dbias_is_int` flags word,
+f64[8] (0x15048) = `height<<32 | width`, f32[13] (0x14658) = 1 in G11's
+`{0x1f,0,0,1,0}` tail. All ours are 0. (f32[9]/tib is done: draw21, =2,
+no change; f64[18] is done: draw20.)
 
     sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
         --geom --r16-mtile --post-compute \
         --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple --sta 0x24=0x3f
+        --draw 3 --ppp apple --vdm-state 0x48004000,2,4 --frag-prog 2 \
+        --f64 7=0xc000,8=0x400000000040 --f32 13=1
 
-then `--sta 0x24=0x1` and `--sta 0x24=0x2`.
+Expected: the `f64:`/`f32:` lines show the overrides; the record digest
+changes only in those words.
 
-Expected: the `taj2:` line shows `useq@0x24=…`; everything else identical to
-the baseline.
+- **FS hits > 0:** one of the three was needed (bisect with single
+  overrides: `--f64 8=0x400000000040` is the likeliest — the target size).
+- **No change:** they stay 0; note it.
+- **Fault:** the value is wrong for that register (e.g. 0x15020 is not
+  the flags word on G10); the fault names it.
 
-- **Bins:** 0x10208 gates the tiler's primitive fetch (or the PPP state it
-  reads). Sweep the low 6 bits to find the working value and keep it.
-- **No change:** the register is not the blocker (or the low bits alone are
-  not enough — combine with T2). Go to T2.
-- **Fault/skip:** the value is consumed and rejected; note which value,
-  recover, continue.
+## 4. T4 — the tib-words-written bits in the fragment counts word (rank 4, risk low)
 
-## 2. T2 — RGX 0x10208 high byte, via useq +0x1c (rank 2, risk low)
-
-**D1 row:** useq+0x1c (`cmd+0xc` = `[x20+0xdf4]` for Apple, 0 for us) → the
-high byte of RGX 0x10208 (fw e188..e194).
-
-    sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
-        --geom --r16-mtile --post-compute \
-        --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple --sta 0x1c=1
-
-then `--sta 0x1c=0x2`, `--sta 0x1c=0xff`, and combinations with the best T1
-value (e.g. `--sta 0x1c=1,0x24=0x3f`).
-
-Expected: `taj2: useq@0x1c=…`; otherwise identical.
-
-- **Bins:** the high byte was the missing piece; keep the working pair.
-- **No change:** 0x10208 is not the blocker. Go to T3.
-- **Fault:** recover, note the value, continue.
-
-## 3. T3 — the 1-sample flag, useq +0x48 = 1 (rank 3, risk low)
-
-**D1 row:** useq+0x48 = `(byte[TA+0x850] == 2)` (kext 0x4452c) — Apple sets
-1 for a 1-sample target, we send 0. The static decode says the 0x22 handler
-never reads it, so this is a cheap control: if it changes anything, the
-"not read" conclusion is wrong.
+**D1 row:** fragment block word 1 = `counts | tib<<15` on G11, with bits
+15–31 all-ones when the shader writes the last tilebuffer word. Ours = 2
+(no tib bits). Only `--frag-hdr 0` was tried (draw22) — it showed the
+word reaches the ISP state page (its word 0 follows it) but not what a
+non-zero tib does.
 
     sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
         --geom --r16-mtile --post-compute \
         --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple --sta 0x48=1
+        --draw 3 --ppp apple --vdm-state 0x48004000,2,4 --frag-prog 2 \
+        --frag-hdr 0xffff8002
 
-- **Bins:** the word is live somewhere else in the firmware — re-audit the
-  handler list for reads of the StartTA entry's +0x48.
-- **No change (expected):** the word is inert; keep it at Apple's value
-  anyway for exactness.
+Expected: `PPP block 0 … 000000c0 ffff8002 …`, and the ISP state page's
+word 0 (`pb 0xff` dmesg, needs the unfiltered log) becomes `ffff8002`.
 
-## 4. T4 — the free-list word in the per-unit record (rank 4, risk medium)
+- **FS hits > 0:** the ISP needed the tilebuffer-write mask.
+- **No change:** keep 2 (Apple's background/EOT value).
 
-**D1 row:** the unit-state record's +0x10 = `*(u32*)useq[+0x0c]` (fw
-e402..e404). Our free list +0x0 is never written, so the TA is handed 0;
-Apple's value is unknown. This test repoints useq+0x0c at a scratch word
-inside the cmd page so we choose the value. Firmware VAs are
-`0xb0000000 + heap offset`; the geometry cmd page is heap `0x71000`
-(`HEAP_GEOM_FRAG 0x6c000` + `R_CMD 0x5000`), so `cmd+0x600` is fw VA
-`0xb0071600`.
+## 5. T5 — everything combined (rank 5, risk low)
 
-    sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
+**D1 rows:** T1+T2+T3. Run only after the singles; if this works and the
+singles did not, bisect. One option per flag — comma-joined lists, no
+repeated flags.
+
+    sudo python3 g10p-ta.py --frag-regs --frag-bufs 4,5 --bg-eot --progs \
         --geom --r16-mtile --post-compute \
         --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple \
-        --sta 0x0c=0xb0071600 --cmd 0x600=0x5a5a5a5a
+        --draw 3 --ppp apple --vdm-state 0x48004000,2,4 \
+        --frag-prog 2 --scissor --vcounts 0,0 \
+        --f64 7=0xc000,8=0x400000000040 --f32 13=1
 
-Expected: `taj2: useq@0x0c=0xb0071600 cmd@0x600=0x5a5a5a5a`; the dmesg
-`unit state` dump shows `+10: 5a5a5a5a` in the ran unit's record.
+- **FS hits > 0:** bisect down to the minimal working set; that set is
+  the G10 fragment-state recipe.
+- **No change:** the stream-side fragment state is exhausted — the
+  remaining suspects are in the firmware/ISP path (see M1/M2).
 
-- **Bins:** the record word matters (a per-unit output base/limit); sweep
-  values (0, small counts, the real free-list semantics) to find what the
-  TA wants.
-- **No change:** the record word is inert; our 0 is as good as anything.
-- **Fault / PM misbehaves:** something else also dereferences useq+0x0c
-  (e.g. the PM loader); recover, and instead make the *real* free list's
-  first word non-zero in a follow-up kernel change.
+## 6. M1 (measurement) — the ISP state page's second control word
 
-## 5. T5 — negative control: the skip flag, useq +0x2c = 1 (rank 5, risk low)
+The state page (pb 0xff) shows `+0c: 00040000` **and** `+10: 00040000` —
+two control-shaped words where our PPP block has one, and the KB's (c1)
+decode could not name the second. After a binned run with
+`--ppp apple,ispctl=X` for X in {0, 0x200, 0x10000, 0x40000}, record the
+`pb 0xff` page (unfiltered dmesg) and check whether +10 tracks +0c (the
+same word stored twice) or stays 0x40000 (an independent word — likely a
+second control plane the FS launch reads). Also record +20…+44 across
+two runs with different vertex positions: words that change are vertex
+data; words that do not are state.
 
-**D1 row:** useq+0x2c = `byte[TA+0xcd0]` (kext 0x44510); the handler
-early-outs when it is non-zero: PM slot +0xb8 = 1, r11 = 1, straight to the
-record write (fw e168..e16c → 0x1014e). Apple's byte is 0 after the ctor,
-like ours — this proves the flag and the early-out.
+Risk: none (read-only observation around existing runs).
 
-    sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
-        --geom --r16-mtile --post-compute \
-        --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple --sta 0x2c=1
+## 7. M2 (measurement) — the mask word and the second control-stream block
 
-Expected: the job completes quickly; the `after ta` slot dump shows
-`slot +b8: …00000001` (the skip value) and the region headers keep whatever
-the previous run left (the TA did not touch them).
+pb 0xd7 holds two primitive blocks: `2c170000` (mask_fmt 3) and, at
++0x80, `2c110000 … ffffff80` (mask_fmt 0 with the mask word `ffffff80`);
+pb 0xe2 holds one. After a run with `--draw 6` (two triangles) and with a
+full-screen triangle, dump the tile control-stream pages again and record
+how the block count, mask words and `prim_base` offsets move. This nails
+the SIPF2 mask encoding on G10 and whether the FS launch is per-block or
+per-tile.
 
-- **Exactly that:** the +0x2c skip bit is confirmed; our 0 (run) is right.
-- **Binned:** the "skip" path is not what the decode says — re-audit.
-
-## 6. T6 — the cmd+0x474 block path, live (rank 6, risk medium — run last)
-
-**D1 row:** the block handler (fw e2f8 → 0x101c6 → 0x10db8) runs when
-`*(u32*)cmd[+0x474] != 0`. Apple's constructor writes 0 there too, so this
-is a liveness probe of a path neither side takes on a plain draw — but it
-maps 16 block words into RGX (0x17420..0x17524, 0x14c20..0x14c3c — including
-the R64[9]/[10] slots) and calls the PM loader `0x15fa4`, so it exercises
-the map in the KB section (b).
-
-    sudo python3 g10p-ta.py --frag-regs --frag-bufs 16 --bg-eot --progs \
-        --geom --r16-mtile --post-compute \
-        --vs0 3 --vs-pos -1.0,-1.0;1.0,-1.0;-1.0,1.0 \
-        --draw 3 --vdm-state 0x4800c040,2,4 --ppp apple \
-        --cmd 0x474=1,0x4c0=0x5a5a0000,0x4c4=0x5a5a0004
-
-Expected: `taj2: cmd@0x474=0x1 …`; the job either completes (the block path
-ran; the block registers are now known-live) or faults with a VA naming one
-of the block words — both outcomes confirm the decode. Do **not** pair this
-with `--frag`: the block path skips the mlist kick the fragment job consumes.
-
-- **Completes:** the block path is live and safe to explore; a follow-up can
-  fill the 16 block words with Apple-shaped values.
-- **Fault:** the VA in the fault record names the first block word the
-  firmware consumed; recover, and treat the block as live.
-- **Hang:** use the draw09g recovery (wait for the fence; reboot if the
-  post-compute cannot run). Do not repeat without a reboot.
+Risk: none.
 
 ---
 
-## If all six leave the region headers empty
+## If T1–T5 all leave the FS probe at 0 hits
 
-The StartTA command side is then as close to Apple's as this offline round
-can make it: every word the 0x22 handler reads is either Apple-exact or
-swept. The remaining suspects are outside the StartTA command entirely —
-the vertex-output store address (the A11 equivalent of PDS_VS_DATA/DOUTU,
-where the `st_var`s write) and the VCE/vertex-heap table contents (PM slot
-+0xb0 → RGX 0x145f8; the TA reads the table, and ours is zero). The next RE
-target is the kext's vertex-output setup, not another command-word sweep.
+The stream-side fragment state is then exhausted and the remaining
+suspects are in the firmware/ISP path, in this order: the state page's
+second control word (M1), the mask/block semantics (M2), the
+depth/visibility path (no depth buffer is bound — compare the G11
+kernel's no-depth configuration word by word with ours before changing
+anything), and the TA's control-stream builder itself (which units
+`isp_state_size=3` covers). The next RE target is the firmware's ISP/FS
+launch path — what reads the state page and starts the USC — not another
+VDM-stream word.

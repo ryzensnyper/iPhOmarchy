@@ -1619,3 +1619,279 @@ and the primitive block, and find why the ISP doesn't launch the FS. The
 candidates are the fragment block words as stored (word 1 = counts, word
 3), the depth/visibility path (no depth buffer is bound), and
 pass-type/tag-write handling.
+
+## Fragment side for real primitives, plus the useq/region-header decode (offline, 2026-12-05, fifth session)
+
+Written after ADDENDUM-2026-12-05-binning.md re-aimed handover #5: binning
+works (draw15), the FS probe records 0 hits, so the fragment side for a
+binned primitive is the new blocker. Labels as before: **proven** (Apple
+code, both sides with addresses), **static** (address/derivation only),
+**hypothesis**, **unknown**.
+
+Sources this round: `AGXG10P` kext `g10p_exec.asm` (submit `0x443c8..0x446f4`,
+3D submit `0x40308..0x4065c`, rodata at kext `__TEXT+0x5c0+off`), the A11
+userspace driver (`encrs.asm` `RenderContext<G10>::encodeAndEmitRenderState`
+`0x209d453fc`, fragment-block emit `0x209d46984..0x209d46a00`), the G11
+Mesa port (mesa#44: `agx_g11_encode_ppp`, `agx_g11_osel/regs/vs_header`,
+`cmdbuf.xml` PPP structs) and the G11 kernel (`agx_fw.c` `rn_frag`). Note:
+`fw.dis` in the scratchpad is a *different* firmware build — the KB's
+firmware addresses belong to `gfx-t8015.bin` (it has the "Unknown SKU
+command" string and the tbh table at `0xda62`; `fw.bin` has neither).
+
+### (a) Apple's full geometry microsequence (cut down per the addendum — no new deep dives)
+
+Decoded from the kext submit `0x443c8..0x446f4` before the re-aim; kept
+because it is finished and corrects one KB row.
+
+**Entry order for a plain draw** (cursor = `[writer+0x68]`, writer =
+`[chan+0xb8]`; every entry advance is a `add x?, #size; str` pair at the
+site):
+
+| # | entry | size | when | words |
+|---|---|---|---|---|
+| 1 | op 0x1f, bit 31 (`0x8000001f`) | 0x10 | only when the trace flag `w23` is set (kext `0x445f4`) | `{0x8000001f, [TA+0x76c], [cmd+0x560], cmd_page}` |
+| 2 | StartTA 0x22 | 0x60 | always (`0x44554`) | the 24 words of KB §"StartTA command, every field" (a), confirmed store-for-store |
+| 3 | op 0x19 timestamp before | 0x20 | unless `byte[TA+0xcd0]` (skip) (`0x58c10(w5=1)`) | stamps at cmd+0x57c..0x5a4 (KB op table) |
+| 4 | op 0x1f (no bit 31) | 0x10 | only when `w23` (`0x44618`) | `{0x1f, [TA+0x76c], [cmd+0x560], cmd_page}` — the wait the last round flagged |
+| 5 | op 0x19 timestamp after | 0x20 | unless skip (`0x58c10(w5=0)`) | |
+| 6 | FinalizeTA 0x23 | 0x34 | always (`0x44660`) | see below |
+| 7 | End 0x18 | 4 | always (encoder close `0x58b34`, returns the address → cmd+0x464, size → +0x468) | `0x40000018` |
+
+The trace flag: `w23 = ([TA+0x768] != 0) || ([[dev+0x10]+0x1960]+0x28 != 1)`
+(kext `0x4447c..0x444a4`) — with no tracing, entries 1 and 4 vanish and the
+sequence is StartTA, [timestamps], FinalizeTA, End: **our 0x801 wait is an
+extra entry Apple does not have on the no-trace path, and Apple has no
+entry before StartTA** either way. The 3D submit (`0x40308`) is the same
+shape; its trace entry is `0x8800001f` (bits 27+28+31, kext `0x40680`).
+
+**FinalizeTA entry correction (proven, kext `0x44660..0x446c0`).** Word
++0x1c is `cmd+0x474` — the same pointer we write — not "low 32 of
+cmd+0x54c" as the previous round's §(d) claimed: the value comes from
+`ldr q1, [sp]`, the `{cmd+0x474, cmd+0x56c}` pair saved at `0x4458c`
+(`str s1, [x13, #0x1c]` at `0x446b0`). Full Apple layout: +0x04 PM slot,
++0x08 `cmd+0x20` (free list), +0x0c units+4, +0x10 channel, +0x14
+`cmd+0xc`, +0x18 `byte[TA+0xcd0]`, +0x1c `cmd+0x474`, +0x20
+`byte[TA+0xcd3]`, +0x24 `cmd+0x560`, +0x28 u64 `cmd+0x54c`, +0x30
+computed end pointer (`[writer+0x5c] + [writer+0x28] − cursor + 0x34`).
+So the remaining FinalizeTA deltas vs us are only +0x14/+0x18/+0x24/+0x28.
+
+**Helpers** (all `writer` = `[chan+0xb8]`): `0x58930(writer, stamp, w24)`
+stores the stamp at `writer+0x78` and writes no useq entry (no
+`[writer+0x68]` store in `0x58930..0x58b0c`); `0x58b34` = the close/End
+op + address return; `0x58c10` = the 0x19 timestamp op (before/after by
+w5).
+
+**Dispatcher opcode table, 44 entries (proven, gfx-t8015.bin `0xda62`,
+`tbh` at `0xda5e`, entry i → opcode i+1, handler = `0xda62 + 2·hw[i]`,
+Thumb base `0xda62`):**
+
+| op | handler | op | handler | op | handler | op | handler |
+|---|---|---|---|---|---|---|---|
+| 01 wait | 0xdaba | 0b poll | 0xdc42 | 15 | 0xdd26 | 1f sched-wait | 0xdfb4 |
+| 02 | 0x10c1a | 0c | 0xdc74 | 16 | 0xdd4c | 20 | 0xe09c |
+| 03 | 0xdae8 | 0d Jump | 0x10c0e | 17 | 0xdd64 | 21 | 0xe0d4 |
+| 04 | 0xdb7c | 0e | 0xdcba | 18 End | 0x10820 | 22 StartTA | 0xe10e |
+| 05 RGX wr | 0xdba2 | 0f | 0xdcd4 | 19 timestamp | 0xdd8e | 23 FinalizeTA | 0xe468 |
+| 06 | 0xdbc8 | 10 | 0xdcf6 | 1a | 0xdea0 | 24 Start3D | 0xe756 |
+| 07 RegWrStr | 0x10bea | 11 | 0xdd0e | 1b | 0xdede | 25 Finalize3D | 0xeabe |
+| 08 | 0xdbe0 | 12/13/14 | 0x10c1a | 1c Call | 0x10bf6 | 26 | 0xebba |
+| 09 | 0xdbfa | | | 1d Return | 0x10c02 | 27 | 0xec62 |
+| 0a | 0xdc1c | | | 1e | 0xdf98 | 28 | 0x10c1a |
+| | | | | | | 29/2a compute | 0xed3a/0xee48 |
+| | | | | | | 2b/2c | 0x109a0/0x108fe |
+
+`0x10c1a` (ops 02, 12, 13, 14, 28) and `0x10bea/0x10bf6/0x10c02/0x10c0e`
+are the panic/unsupported paths (`b 0x10c2c` with a code in r2: 0x103,
+0x107, 0x112). The KB's old "0x1f → 0xe09c" row was off by one table
+entry: 0x1f → 0xdfb4, 0xe09c is op 0x20.
+
+### (b) The fragment side, G11 vs our G10 — the delta table
+
+What the ISP needs to shade a binned primitive, from mesa#44 (which passes
+44k dEQP tests on A12) against what our stream sends. G10/G11 share the
+PPP block grammar: every block = `{(count<<8)|(addr>>32), addr}` frame +
+payload starting with a presence word, and our observed G10 headers match
+G11's for four of five state groups (outsel 0x20000, control 0x1f,
+wclamp+cull 0x210000, dsc 0x20, clip+vp 0xc00) — **only the fragment
+block's presence differs** (below).
+
+| # | G11 block (mesa#44, order per draw) | ours (g10p-ta.py `--ppp apple`) | delta | verdict |
+|---|---|---|---|---|
+| 1 | fragment shader `{0x180, counts\|tib<<15, pipeline\|regs<<2, varyings_table, binding_count}` | `{0xc0, 2, ESL\|4·chunks, ESL>>32, 0}` | presence 0xc0 vs 0x180; word 3 = ESL high half vs the CF-binding-header (varyings) table; word 4 = 0 = binding count (same) | **presence 0xc0 is right for G10 — device-proven (draw18): 0x180 hangs the TA.** The G11 0x180 is an A12 change. Word 3 as `ESL>>32` matches Apple's emit (the render emit patches words 2–3 with one 56-bit USC VA, mask `0x000000030000003f`, rodata `0x209ebd990`, plus template bits 0–5/32–33); a zeroed table (`--frag-w3 -1`) changes nothing (draw19), so the G10 does not stall on a zero table the way G11 would |
+| 2 | output select `{0x20000, osel}`, `osel = vs_osel \| fs_osel \| BIT(16)` (+ psiz word 31:24 when clip distances) | `{0x20000, 0}` | bit 16 | **device-proven inert (draw17): bit 16 → FS 0 hits, no other change.** G10 does not force bit 16 |
+| 3 | fragment state `{0x1f, control, face\|ref, stencil_f, face\|ref_b, stencil_b}`, `scissor_enable = true` always | `{0x1f, 0x40000, 0x2e0f00, 0x0e000000, 0x2e0f00, 0x0e000000}` (Apple's own staged constants, ctx+0x5124/0x515c/0x5164) | our control word is Apple's G10 constant (0x40000); G11's control has scissor-enable bit 16 set in *its* layout — the G10 bit layout is **unknown** (0x40000 = bit 18) | leave Apple's values; do not hand-edit |
+| 4 | region clip + viewport `{0xc00, clip0, clip1, vp…}` — G11 leaves region-clip **disabled** | `{0xc00, 1, 1, 32.0, 32.0, 32.0, -32.0, 0.0, 1.0}` | none (our clip words 1/2 have bit 31 clear = disabled) | matches |
+| 5 | W clamp + cull `{0x210000, 1e-20, cull\|bit5}` | `{0x210000, 0x1e3ce508, 0x4a0}` | our wclamp = Apple's 0x1e3ce508 constant (not 1e-20); cull word 0x4a0 = Apple's PPP_CTRL staging | matches Apple; note G11's cull bit 5 = clamp W |
+| 6 | depth bias/scissor `{0x20, index}`, index = `{scissor 15:0 \| depth_bias 31:16}` into arrays at 3D R64[4]/[5] | `{0x20, 0}` and 3D f64[4]/f64[5] = **0** | **scissor/depth-bias array bases are 0** | G11 uploads 8-byte scissor entries `{max_x, min_x, max_y, min_y}` u16s and 12-byte bias entries; if the G10 shares the G11 semantics (R64[4] → 0x15108, R64[5] → 0x15100), the ISP reads entry 0 from address 0 — **untested on the device** |
+| 7 | varying counts `{0xC0000, counts_32, counts_16}` emitted with every VS state | **absent** | missing block | G11 always emits it, even when counts are 0 — **untested on the device** (`--vcounts` now exists) |
+
+The G11 fragment-shader `counts` word (our word 1 = 2) = `{unk0 b0,
+uniform_regs 3b@1 (64B groups), texture 5b@4, sampler 3b@9, preshader
+4b@12, tib-words-written 17b@15}` (`cmdbuf.xml` "Counts"). Apple's
+background/EOT programs also use 2, so our 2 is plausible for a shader
+with one uniform group; the tib bits (15+, all-ones when the shader
+writes the last tilebuffer word) are 0 in ours — `--frag-hdr 0` was
+device-tested inert (draw22), so the word reaches the ISP (the state
+page's word 0 follows it) but its value is not the blocker so far.
+
+3D job registers (G11 `rn_frag` vs our f32/f64; aligned at R32[8] →
+0x16038 where the G11 kernel itself names the register):
+
+| G11 rn_frag | ours | note |
+|---|---|---|
+| R32[8] = `tpm_y·32/uh \| tpm_x·32/uw<<16` | f32[8] = 0x00040004 → 0x16038 | same formula, 4×4 (macrotiles per …) |
+| R32[9] = `tib` = `⌈utile_w·utile_h·samples·sample_size_B/2048⌉` | f32[9] = 0 → 0x11f70 | **device-tested (draw21, =2): no change** |
+| R32[10]/[11] = `isp_bgobjdepth`/`isp_bgobjvals` | f32[10]/[11] = 0 → 0x15300/0x15308 | A10 used fui(1.0)/0x300; our bg still ran, so not obviously gating |
+| R32[12..16] = `{0x1f, 0, 0, 1, 0}` (kext constants) | f32[12] = 0x1f → 0x15358 ✓, f32[13]/[14] = 0 → 0x14658/0x14610 | if G10's extra two R32 slots are G11's [15]/[16], f32[13] should be **1** — untested |
+| R64[4]/[5] = `isp_scissor_base`/`isp_dbias_base` | f64[4]/[5] = 0 → 0x15108/0x15100 | **ours 0** (row 6 above) |
+| R64[7] = `0xc000 \| dbias_is_int` | f64[7] = 0 → 0x15020 | **ours 0** |
+| R64[8] = `height<<32 \| width` | f64[8] = 0 → 0x15048 | **ours 0** (the target size!) |
+| R64[18] (our numbering) region layout | f64[18] = 0 → 0x10038 | **device-proven (draw20): must match the TA's R64[0] (0x10140)** — 0x100/0x200 alone time the fragment job out, 0/0 is consistent, matching pairs complete |
+| R64[1]/[2] bg program, [3] multisample 0x88, [0] utile 0xa000 | f64[0..3] match | proven earlier |
+
+### (c1) The binned control stream and the ISP state page, decoded (draw17–23 dumps)
+
+The device session dumped the parameter buffer after a binned run; this
+decodes it against Rogue's SIPF2 (`rogue_ipf.xml`). All words little-endian
+u32 as printed.
+
+**The per-tile control stream** (pb 0xd7, pb 0xe2) is Rogue IPF:
+
+| word | pb 0xd7 +0 | pb 0xd7 +0x80 | pb 0xe2 | SIPF2 meaning |
+|---|---|---|---|---|
+| 0 | `2c170000` | `2c110000` | `2c170000` | `PRIMITIVE_FORMAT`: cs_type=0 (PRIM), **isp_state_read=1, isp_state_size=3**, prim_total=2 / mask_fmt=3 vs prim_total=2 / mask_fmt=0, prim_base_pres=1 |
+| 1 | `00000000` | `00000000` | `00000000` | `PRIMITIVE_BASE` (base_pres=1): the primitive data offset — 0 = the page start (pb 0xcd begins with the primitive records) |
+| 2 | — | `ffffff80` | — | the coverage mask (mask_fmt 3 vs 0 selects the mask presence: 0xd7 block 2 carries `ffffff80`, 0xe2 has none) |
+| last | `c0000000` | `c0000000` | `c0000000` | `CONTROL_STREAM_TERMINATE_SIPF2` (cs_type=3) |
+
+The A10's triangle stream was `{2c070000, 00000009, c0000000}` — the same
+shape (`isp_state_size` 3, base_pres 1, base = 9 vs our 0, no mask word).
+So the tiler output format is the Rogue one on both chips, and the ISP
+is told to read 3 units of ISP state per primitive block.
+
+**The ISP state page** (pb 0xff, what `isp_state_read` consumes):
+
+| off | word | reading |
+|---|---|---|
+| +00 | `00000002` | our fragment block word 1 (counts; follows `--frag-hdr`) |
+| +04 | `00002808` | the FS ESL low 32 (our `fe & ~0x3f \| 4·chunks`) |
+| +08 | `0000002c` | the FS ESL high 32 (our word 3) |
+| +0c | `00040000` | our fragment-control word (ISPCTL) |
+| +10 | `00040000` | again — two control-shaped words where our block has one |
+| +14 | `002e0f00` | ISPA (face) front |
+| +18 | `0e000000` | ISPB (stencil) front |
+| +1c | `00000000` | |
+| +20 | `00180080` | |
+| +24 | `00004400` | |
+| +28 | `01c24100` | |
+| +2c | `43018300` | float ≈ 128.09 |
+| +30 | `00000084` | |
+| +34 | `0f001000` | |
+| +38 | `00000000` | |
+| +3c | `e0014050` | |
+| +40 | `82850001` | |
+| +44 | `000f0308` | |
+
+The ESL pointer is ours and correct — the ISP has everything needed to
+launch the FS and does not. The A11 `+10` word (`00040000`, a second
+control-shaped word) has no counterpart in our single-control block; on
+the A10 the corresponding slot is unknown. That word and the `+20…`
+run are the next decode targets.
+
+**The primitive data page** (pb 0xcd) is byte-identical to the A10
+triangle's: `{00000001, 80000000, 00000001, 84000008, 00000001,
+84000000}` — three 8-byte records `{1, 0x80000000/0x84000008/0x84000000}`
+(cs_type 2 = LINK in the CS_TYPE enum on the even words; 0x84 = bit 31\|
+bit 26). Whatever it is, it is not G10-specific.
+
+### (c2) Region headers, decoded (D1(d))
+
+The tiler's region-header array at base+0x70000 is a **packed array of
+5-byte entries, little-endian: byte 0 = flags, bytes 1–4 = a 32-bit
+field** (proven: in the 24-word dump the non-zero bytes sit at offsets
+0, 5, 10, …, 95 — strict 5-byte periodicity; 96 bytes = 19 entries + the
+first byte of the 20th, so the array continues past the dump). This is
+the SIPF2 family (Rogue `rogue_ipf.xml` `CONTROL_STREAM_LINK_SIPF2` has
+`cs_ctrl_type` in bits 0–1 and a `cs_link` address, but shifted for the
+40-bit entry — the exact G10 field split is below).
+
+Empty (not binned) flags, 64×64 / 32×32 tiles / 16×16 utiles:
+
+| entry | flag | note |
+|---|---|---|
+| 0, 1 | 0x20 | |
+| 2–15 | 0x60 | fourteen entries |
+| 16 | 0x20 | |
+| 17 | 0xb0 | |
+| 18 | 0x60 | |
+| 19… | 0x70… | truncated by the dump |
+
+After binning (draw15): entry 0's flag 0x20 → 0x00; at +0x50 (entry 16)
+`20 00 00 00 00 → 00 20 00 00 00` = flag 0x00, field 0x00000020; entry
+17 `b0 … → 90 00 00 00 80` = flag 0x90, field 0x08000000; entry 18
+unchanged (0x60) in the first byte.
+
+Flag bits, from the rounds so far: **0x10 = macrotile-related** (draw09g:
+with one tile per macrotile every tile gains 0x10 → 0x30/0x70/0xb0);
+0x20/0x40/0x80 = empty/header/per-macrotile variants (static
+interpretation: 0x80 appears only with the binned pointer fields, 0x20
+on the first two entries and entry 16, 0x60 on the long middle run).
+**Hypothesis (to verify with a bigger dump):** the entry is
+`{type/flags: 8, addr_or_size: 32}` in the SIPF2 style — empty entries
+carry no pointer (field 0), a binned entry's field is the tile's
+control-stream descriptor (0x20 = 0x20·(unit) or a PM-relative
+offset/size; 0x08000000 in entry 17 has the 0x80 flag bit set). The A10's
+binned headers (`00608000 60000000 00002000 00209000`, driver21) show the
+same 0x60/0x20/0x80/0x90 flag family in the same byte positions, which
+supports the shared format.
+
+What the pointers should resolve to: the tile control streams the PM
+allocated in the parameter buffer (draw15's mlist gained 8 entries,
+`0080c3db 0080c3dc 0080c3dd 0080c3e8 0080c3d2 0080c3c9 0080c3c8
+0080c3c7` — PM page numbers `0xc3c7..0xc3e8` with 0x00800000 set). The
+A10's tile control stream was `{2c070000, 00000009, c0000000}` — a
+Rogue `PRIMITIVE_FORMAT` block (cs_type bits 30–31, isp_state_size
+26–28, prim_total 19–25, mask_fmt 17–18, prim_base_pres 16, base_offset
+0–15) followed by the SIPF2 terminate (`0xc0000000`, cs_ctrl_type = 3).
+**Test for the device:** dump ≥0x80 bytes of region headers and the
+pages at those mlist entries after a binned run; entry 16's field 0x20
+and entry 17's 0x08000000 should both resolve into those pages (try
+byte-granular, 4-, and 64-byte units; SIPF2 uses >>6 units for links).
+
+### (d) Ranked conclusion — why the FS probe records 0 hits
+
+Updated after the device session's draw17–23 (§ above): the G11-guided
+cheap tests are done — fragment presence 0xc0 confirmed (0x180 hangs),
+OUTSEL bit 16 inert, a zeroed varyings table inert, `--frag-hdr 0` inert,
+tib/f64[18] answers in — and the ISP state page carries our ESL pointer
+and control words but the FS never launches. What is left, ranked:
+
+1. **The second control-shaped word in the ISP state page (+10,
+   `00040000`)** — our stream sends one control word where the state page
+   shows two; the A10 slot is unknown. If the second word gates the FS
+   (visibility/occlusion or a second control plane), it is 0 or wrong in
+   ours. Decode target, not yet a knob. [static: pb 0xff dump]
+2. **3D R64[4]/[5] (scissor/depth-bias array bases) are 0** while the
+   dsc block indexes entry 0 — with G11 semantics the ISP reads entry 0
+   from address 0. Still untested on the device (`--frag-bufs 4,5
+   --scissor`). [static, G11 mapping]
+3. **The varying-counts block is absent** — G11 emits it with every VS
+   state; untested (`--vcounts 0,0`). [static]
+4. 3D f64[7] (0xc000 flags) / f64[8] (h<<32|w) / f32[13] (=1?) are 0
+   where the G11 job sets them; f32[9] (tib) tested inert at 2 (draw21).
+   [static]
+5. **The tib-words-written bits** (frag block word 1 bits 15+) — 0 in
+   ours, all-ones on G11 when the shader writes the tilebuffer;
+   `--frag-hdr 0xffff8002` untested (only `--frag-hdr 0` was). [static]
+6. **The depth/visibility path** — no depth buffer is bound; the G11 job
+   writes zls_ctrl/depth words we leave 0. Cross-check the G11 kernel's
+   no-depth configuration against ours before changing anything.
+   [hypothesis, from the device session]
+
+Not suspects (device-proven or matching Apple): the fragment block
+presence (0xc0) and word layout, OUTSEL bit 16, the varyings table at 0,
+`--frag-ls-layout` 47/54, the six PPP block headers Apple shares with
+G11, the control/face/stencil constants, the terminate block, the VS
+token, the region-header/control-stream *format* (Rogue SIPF2 on both
+chips), and the 3D registers already proven live (f64[0..3], [10], [16],
+[17], f32[8], f64[18]↔TA R64[0]).
