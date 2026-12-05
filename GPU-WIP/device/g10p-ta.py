@@ -160,8 +160,9 @@ def make_parser():
     ap.add_argument('--ls-or', type=lambda x: int(x, 0), default=0, help='OR into probe LoadShader words (fragment transform, e.g. 0x100040100); --ls-or 0x100211e10 = the G11 tilebuffer word for a 32x32 RGBA8 tick: bit 8, tile bytes 0x10<<16, layout 47<<26, 4 B/px at 35:32 (D1 nine)')
     ap.add_argument('--pbe-desc', default='', help='with --frag-prog 4 and --ppp apple: replace fragment block word 1 with the AGXMetalA11 G10 24-byte PBE descriptor (kb D1 nine 4.1): WIDTH,HEIGHT[,CAPTURE] - width-1/height-1 from --img-big or --img, capture = a 24-byte probe buffer on --eot-pbe instead of the image VA>>4')
     ap.add_argument('--pbe-capture', action='store_true', help='with --pbe-desc: put a 24-byte capture buffer (buf+0xe0200) in the descriptor\'s VA field instead of the image, and set --eot-pbe; --img-big gives a read-back image')
-    ap.add_argument('--eot-pbe', type=int, nargs='?', const=1, default=None, metavar='SHAPE', help='an EOT probe in the B1 kernel shape: 0 = B1 exactly (no A.end); 1 = + A.end (default); 2 = 1 + round 9 mov-ed index; 3 = the EOT programme in fragment block word 1/2, a colour store to buf+0x300 (use with --frag-prog 4)')
+    ap.add_argument('--eot-pbe', type=int, nargs='?', const=1, default=None, metavar='SHAPE', help='an EOT probe in B1\'s proven store form (addr base pair, store32, A.end, launch chunks<<4 with chunks=2, EOT pair r32[0..1] via --progs, r0..r7 only) with a constant value at buf+0xf0000: 0 = no A.end; 1 = + A.end (default); 2 = 1 + the index from a mov-ed register. SHAPE 3 (fragment block words 2/4) is rejected: it replaces the FS program / sets word 4 != 0, both known to fail')
     ap.add_argument('--eot-colour', action='store_true', help='with --bg-eot --progs: every per-tile program (bg, EOT) writes r3 = 0xff000000 | y << 8 | x to a zeroed 0x20000-byte block 0x02000000 (a read keeps a store from being optimised away); then reads block 0x10 back as r4 = (r4 | 0x10000) - (r4 & ~0x10000), marks the image BA for the dry-run simulator and prints how many EOT invocations left it 0x02000000')
+    ap.add_argument('--eot-sr12', action='store_true', help='EOT shader: read the 12 special registers sr0..sr11 into buf+0xe0000 + 4*N using B1\'s proven store form (addr base pair, store32, waits, A.end) and the proven launch word; registers r0..r7 only. Combines with --progs (r32[0..1]) and --post-compute (readback)')
     ap.add_argument('--sr-sweep', default='', help='EOT shader: for each sr N, buf[0xc0000 + i*0x1000 + srN*4] = srN (e.g. 48,49,56,57,80,81)')
     ap.add_argument('--sr-fixed', action='store_true', help='with --sr-sweep: store each sr value at index 0 (no indexing)')
     ap.add_argument('--split', default=None, help='TA alone, then set 40-bit region headers (e.g. "0=0xb0,1=0x30" or "" for none), then a fragment-only submit (flags|2048)')
@@ -192,10 +193,11 @@ def make_parser():
     ap.add_argument('--frag-ls-layout', type=lambda x: int(x, 0), default=None, help='with --frag-prog 2: G11-style fragment shader word: clear bit 8 and bits 16..35, set this tile layout code at bit 26 (G11: 47 = 32x32, 63 = 32x16, 54 = 16x16)')
     ap.add_argument('--fs-sr', default='', help='with --frag-prog 3: the FS stores get_sr(N) for each listed N at [img + i*0x10000 + 4*sr51] (sr51 = pixel index in the tile)')
     ap.add_argument('--img', default='', help='with --frag-prog 4: W,XSR,YSR[,SHIFT] - the FS writes 0xff000000 | y << 8 | x to a linear W-wide 32-bit image at the image BO, index (y << SHIFT) + x (W = 1 << SHIFT)')
-    ap.add_argument('--img-ds', type=int, default=1, help='with --img-big --img-imm: DS 2 houses (2x, 2y) in one immediate (row = y << 21, idx = row + x, store shift 3 bytes; W <= 2**19) - a probe')
-    ap.add_argument('--img-da', action='store_true', help='with --img-big --frag-prog 4: build (y*W + x)*4 on the DA (description B1: 1-byte movs into DA.L/DA.E, a constant store at buf+0xe0500, xor_load) and read it back: tells whether DA.L reads back and whether xor_load adds (the B1 addressing form)')
-    ap.add_argument('--img-imm', action='store_true', help='with --img-big --frag-prog 4: one store whose index is a 32-bit sign-extended immediate (idx = y*W + x) or, with --img-ds 2, the store shift: a hardware probe of the XML memindex immediate form (no device proof yet); without it the proven store32 with the register index is used (W*H <= 65536, 16-bit)')
+    ap.add_argument('--img-ds', type=int, default=1, help='retired: DS 2 (row = y << 21) is not a usable offset; only 1 is accepted')
+    ap.add_argument('--img-da', action='store_true', help='retired: the DA/xor_load probe was never implemented; --img-da now errors')
+    ap.add_argument('--img-imm', action='store_true', help='retired: G10P.xml memindex case 1 is a 16-bit sign-extended immediate, so it cannot carry a 32-bit pixel index; --img-imm now errors (use --img-rowtab)')
     ap.add_argument('--img-big', default='', help='with --frag-prog 4: W,H[,XSR,YSR] - a size-checked image BO of round_up(W*H*4,0x1000) at general+0x400000 and a 32-bit index ((y*W + x) * 4 added to the base register low word, so it cannot wrap at 65 536 pixels)')
+    ap.add_argument('--img-rowtab', action='store_true', help='with --img-big --frag-prog 4: per-row base table (H 32-bit low words at buf+0x58000, entry y = IMG + y*W*4): the FS loads the row base into r6:r7 (no ALU on the base) and the proven store32(3, r6, r0) adds x only (< 65 536), so the whole frame is reachable without the 16-bit index wrap. Unproven: the base comes from a load, not from addr/mov')
     ap.add_argument('--term', type=lambda x: int(x, 0), default=None, help='PPP terminate TERMINATE0 word (default 0x00040001 = last tile column 1 << 18 | last row 1, i.e. 64x64); A10 format (tx-1) << 18 | (ty-1)')
     ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
     ap.add_argument('--img-out', default='', help='write the image BO (W x H 32-bit) to this file after the run')
@@ -265,10 +267,9 @@ def main():
         return 1
 
     base = buf.addr
-    # --eot-pbe 3: the EOT program's addresses for the fragment block (patched
-    # into PPP block 0 word 1/word 2 by the packing loop)
-    EOT_PRG = [2, ((usc + 0x2800) & 0xffffffff) | 4]
-    EOT_LOAD = [2, 0x2002]
+    if a.img_da:
+        raise SystemExit('--img-da is retired: it was never implemented; the B1 '
+                         'DA/xor_load route needs a device read-back first')
     PBE_WORDS = None
     PBE_SIZE = (0, 0)
     if a.pbe_desc:
@@ -310,12 +311,7 @@ def main():
                     fe = usc + 0x2800
                     w3 = fe >> 32 if a.frag_w3 is None else \
                         ((usc + 0x2f00) & 0xffffffff if a.frag_w3 == -1 else a.frag_w3)
-                    if a.eot_pbe == 3:
-                        # probe shape 3: word 1 = the EOT program, word 2 = the
-                        # load word (patched in after regs32 exists)
-                        blks.append([a.frag_pres, 0, 0, w3, 0])
-                    else:
-                        blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, w3, 0])
+                    blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, w3, 0])
                 elif a.frag_blk:
                     fp, fw1, fo, fw4 = (int(x, 0) for x in a.frag_blk.split(','))
                     fa = base + fo if fo else 0
@@ -350,26 +346,11 @@ def main():
                     ba = base + 0x7f00000
                 pre.append([len(b) << 8 | (ba >> 32), ba & 0xffffffff])
                 print('PPP block %d @%#x: %s' % (i, ba, ' '.join('%08x' % w for w in b)), flush=True)
-                if a.eot_pbe == 3 and i == 0:
-                    struct.pack_into('<2I', buf.map, STREAM + off + 4, *EOT_PRG)
-                    struct.pack_into('<2I', buf.map, STREAM + off + 12, *EOT_LOAD)
-                    print('PPP block 0 words 1-4 -> EOT %#x/%#x, load %#x/%#x'
-                          % (EOT_PRG[0], EOT_PRG[1], EOT_LOAD[0], EOT_LOAD[1]), flush=True)
                 if apple and a.frag_prog and i == 0 and a.pbe_desc:
-                    if a.eot_pbe == 3:
-                        # probe shape 3: word 1 = the EOT program, word 2 =
-                        # the load word (word 0 quiet so the shader binds
-                        # nothing)
-                        struct.pack_into('<2I', buf.map, STREAM + off + 4, *EOT_PRG)
-                        struct.pack_into('<2I', buf.map, STREAM + off + 12, *EOT_LOAD)
-                        print('PPP block 0 words 1-4 -> EOT %#x/%#x, load %#x/%#x'
-                              % (EOT_PRG[0], EOT_PRG[1], EOT_LOAD[0], EOT_LOAD[1]),
-                              flush=True)
-                    else:
-                        struct.pack_into('<5I', buf.map, STREAM + off + 16, *PBE_WORDS)
-                        print('PBE descriptor %dx%d at PPP block 0 +0x10: %s'
-                              % (PBE_SIZE[0], PBE_SIZE[1],
-                                 ' '.join('%08x' % w for w in PBE_WORDS)), flush=True)
+                    struct.pack_into('<5I', buf.map, STREAM + off + 16, *PBE_WORDS)
+                    print('PBE descriptor %dx%d at PPP block 0 +0x10: %s'
+                          % (PBE_SIZE[0], PBE_SIZE[1],
+                             ' '.join('%08x' % w for w in PBE_WORDS)), flush=True)
                 off += (len(b) * 4 + 0x3f) & ~0x3f
             if apple:
                 sw = sum(pre[:-1], []) + vs + [0x6e440000 | a.topo << 8, a.draw, 0, 0, a.split_cnt] + pre[-1] + [TERMINATE]
@@ -751,19 +732,31 @@ def main():
             # r0 = x (sr<XS>), r1 = y (sr<YS>), r3 = colour = (y << 8) | x,
             # r5 = 0xff000000.
             #
-            # draw57-58: iadd(6, 6, 2) after addr(6, IMG) left the base pair's
-            # high word 0 (the FS stored to 8<<32 | offset).  So the store base
-            # is the mov-ed image base (r16:r17) and the index is added by the
-            # store itself: at DS 1 the proven store32 with a register index
-            # (idx < 65536 only, draw55's 16-bit index); --img-imm switches to
-            # ONE 32-bit sign-extended immediate index (the XML memindex case 1,
-            # an unproven hardware probe).  --img-ds 2 houses (2x, 2y) in one
-            # immediate (row = y << 21, idx = row + x) via the store shift.
-            DS = a.img_ds
-            assert DS in (1, 2), '--img-ds is 1 or 2'
-            s_ = DS.bit_length() - 1
-            if DS == 2:
-                assert W <= (1 << 20) // 2, '--img-ds 2 needs W <= 2**19'
+            # draw57-58: iadd(6, 6, 2) after addr(6, IMG) lost the base pair's
+            # low word.  No proven form ALUs a register that also feeds the
+            # store base, so there are two safe shapes here:
+            #   1. W*H <= 65536, W a power of two: the proven store32 with the
+            #      16-bit register index (draw53-55).
+            #   2. --img-rowtab: the base comes from a per-row table load and
+            #      the index is x only (< 65536); no ALU ever touches r6:r7.
+            if a.img_ds != 1:
+                raise SystemExit('--img-ds 2 is retired: row = y << 21 is not a '
+                                 'byte/pixel offset the store can use')
+            if a.img_imm:
+                raise SystemExit(
+                    '--img-imm is retired: G10P.xml memindex case 1 is a 16-bit '
+                    'sign-extended immediate (imm bits 0:15, bit 16 = 1, bit 17 = '
+                    '0), not 32-bit, so it cannot carry y*W + x past 32 767; use '
+                    '--img-rowtab')
+            assert not (a.img_rowtab and not a.img_big)
+            use_rowtab = a.img_rowtab
+            if not use_rowtab:
+                if not (W & (W - 1) == 0 and W * H <= 0x10000):
+                    raise SystemExit(
+                        '--img-big can only use the 16-bit register index below '
+                        '65 536 pixels with a power-of-two W; use --img-rowtab '
+                        'for a full frame (the old 32-bit-immediate path is '
+                        'retired: its immediate is always 0)')
             k = A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
             k += A.mov(5, 0xff000000) + A.wait(4)
             k += A.iadd(3, 1, 1) + A.wait(4)
@@ -771,43 +764,41 @@ def main():
                 k += A.iadd(3, 3, 3) + A.wait(4)
             k += A.iadd(3, 3, 0) + A.wait(4)
             k += A.iadd(3, 3, 5) + A.wait(4)
-            if DS == 2:
-                # row = y << (20 + 1 - s) = y << 21, idx = row + x
-                k += A.iadd(19, 1, 1) + A.wait(4)
-                for _ in range(20 + 1 - s_):
-                    k += A.iadd(19, 19, 19) + A.wait(4)
-                k += A.iadd(2, 19, 0) + A.wait(4)
+            if use_rowtab:
+                # The host writes H low words at base+0x58000 (a free 0x18000
+                # slot between the per-unit buffers and the region array),
+                # entry y = (IMG + y*W*4) & 0xffffffff.  The FS reads the row
+                # base into r6, keeps the constant high word in r7, and the
+                # proven store32 takes x as its 16-bit register index.  This
+                # is the (A1) per-band base with band height 1: the store
+                # never sees a >65535 index and the base is never ALU-ed.
+                assert H * 4 <= 0x18000, 'row table needs H <= 24576'
+                assert (IMG & 0xffffffff) + (H - 1) * W * 4 + 4 <= 0x100000000, \
+                    'row table would carry out of the base low word'
+                assert W <= 0x10000, 'the row index is x, so W must fit 16 bits'
+                for y in range(H):
+                    struct.pack_into('<I', buf.map, 0x58000 + 4 * y,
+                                     (IMG + y * W * 4) & 0xffffffff)
+                k += A.addr(4, base + 0x58000) + A.wait(4)
+                k += A.load32(6, 4, 1) + A.wait(8)      # r6 = table[y]
+                k += A.mov(7, IMG >> 32) + A.wait(4)    # constant high word
             else:
                 # idx = y * W + x (W a power of two: pure doubling)
                 k += A.iadd(2, 1, 1) + A.wait(4)
-                if W & (W - 1) == 0:
-                    for _ in range(W.bit_length() - 2):
-                        k += A.iadd(2, 2, 2) + A.wait(4)
-                else:
-                    k += A.mov(19, 0) + A.wait(2)
-                    for bit in bin(W)[2:]:
-                        k += A.iadd(19, 19, 19) + A.wait(4)
-                        if bit == '1':
-                            k += A.iadd(19, 19, 2) + A.wait(4)
-                    k += A.iadd(2, 19, 0) + A.wait(4)
+                for _ in range(W.bit_length() - 2):
+                    k += A.iadd(2, 2, 2) + A.wait(4)
                 k += A.iadd(2, 2, 0) + A.wait(4)
-            if s_ == 0 and not a.img_imm and W * H <= 0x10000 and W & (W - 1) == 0:
-                # the proven store32 with the register index (16-bit master index)
+            if use_rowtab:
+                k += A.store32(3, 6, 0) + A.wait(4)     # index = r0 = x
+                print('image-rowtab: %dx%d at %#x (%#x B), row table at buf+%#x, '
+                      'x = sr%d, y = sr%d, index = x (< %d), base = table[y]'
+                      % (W, H, IMG, isz, 0x58000, XS, YS, W), flush=True)
+            else:
                 k += A.addr(6, IMG) + A.wait(4)
                 k += A.store32(3, 6, 2) + A.wait(4)
-            else:
-                # one 32-bit sign-extended store immediate (unproven; note the
-                # immediate is 0, so the computed index is not used yet).  The
-                # r16:r17 base is loaded only here (device review 12-06: keep
-                # the register-store path inside r0..r7 like every proven FS)
-                k += A.addr(16, IMG) + A.wait(4)
-                k += A.store32_imm(3, 16, 0, shift=s_) + A.wait(8)
-            print('image-big: %dx%d at %#x (%#x B), x = sr%d, y = sr%d, idx = '
-                  'y*W + x, %s%s'
-                  % (W, H, IMG, isz, XS, YS,
-                     'register index (16-bit) in store32' if s_ == 0 and not a.img_imm and W * H <= 0x10000 and W & (W - 1) == 0 else
-                     'one 32-bit sign-extended store immediate',
-                     ', shift %d' % s_ if s_ else ''), flush=True)
+                print('image-big: %dx%d at %#x (%#x B), x = sr%d, y = sr%d, '
+                      'idx = y*W + x, register index (16-bit) in store32'
+                      % (W, H, IMG, isz, XS, YS), flush=True)
         elif a.img:
             W, XS, YS, SH = (int(x, 0) for x in (a.img.split(',') + ['0'])[:4])
             SH = SH or W.bit_length() - 1
@@ -861,81 +852,84 @@ def main():
         code.map[FE:FE + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xf4000:0x100000] = b'\xef\xbe\xad\xde' * (0xc000 // 4)
         print('fragment probe kernel: %d B at code+%#x' % (len(k), FE + 0x40), flush=True)
+    assert not (a.eot_pbe is not None and a.eot_store), \
+        '--eot-pbe and --eot-store share code+0x3000'
+    assert not (a.eot_sr12 and (a.eot_pbe is not None or a.eot_store or a.eot_sr)), \
+        '--eot-sr12 and the other EOT probes share code+0x3000'
     if a.eot_pbe is not None:
-        # the round-9 probe stored nothing: it read sr0..sr11 (the char
-        # register file) through a running --vs index (r5 = a mov constant)
-        # and had no A.end() before its stop.  This is the B1 kernel shape
-        # (round 7, the only proven storing kernel) with this script's EOT
-        # launch (bg/EOT programs at r32[0..1], as --progs); --eot-pbe's
-        # value picks which difference was the killing one:
-        #   0 = B1 shape: addr bases, SR into r0, stores at index 0, no end
-        #   1 = 0 + A.end() before the stop
-        #   2 = 1 + the mov-ed index r5 (round 9's shape)
-        #   3 = 1 with the EOT in fragment block word 1 (the FS must be
-        #       --frag-prog 4, which leaves word 2 free)
-        if a.frag_prog not in (2, 4):
-            raise SystemExit('--eot-pbe needs --frag-prog 2 (shape 0-2) or 4 (shape 3)')
+        # B1 (round 7's --eot-store 64, the only proven storing EOT kernel,
+        # draw36) stores four words at the tile origins through
+        #   addr(6, IMG); ... r2 = (y << sh) + x; store32(3, 6, 2); end
+        # launched by the word 0x1001f | chunks<<4 (chunks = 2), the EOT pair
+        # at r32[0..1] (--progs), and using r0..r6 only.
+        # The probes below keep every proven element of that form (addr base
+        # pair, store32, waits, A.end, the launch word and the EOT slot) but
+        # replace the unreadable per-pixel colour with one constant at a fixed
+        # buffer word, so the read-back says whether the EOT stored at all.
+        # Shapes 0-2 differ from each other in exactly one thing:
+        #   0 = no A.end (tests A.end)
+        #   1 = 0 + A.end (the B1 tail)
+        #   2 = 1 + the store index from a mov-ed r1 instead of r0
+        # Shape 3 is retired: it replaced fragment block word 2 (the FS
+        # program) and set word 4, and fragment block word 4 != 0 is the
+        # known -110 timeout (draw59).
         SHAPE = a.eot_pbe
-        E0 = 0x2800 if SHAPE == 3 else 0x3000
+        if SHAPE not in (0, 1, 2):
+            raise SystemExit('--eot-pbe %d is retired: fragment block words 2/4 '
+                             'are known to fail (draw59); use 0-2' % SHAPE)
+        E0, chunks = 0x3000, 2
         FEO = E0 + 0x40
-        if SHAPE != 3:
-            buf.map[0xe0000:0xe0400] = b'\xef\xbe\xad\xde' * 0x100
-            buf.map[0x20:0x30] = struct.pack('<IIII', 0x5a5a5a5a, 0xa5a5a5a5, 0x12345678, 0x9abcdef0)
-        k = b''
-        if SHAPE in (0, 1):
-            # 1) address bases and SR stores, exactly as B1's `--eot-store` kernel
-            k += A.addr(4, base + 0xe0000) + A.wait(8)
-            k += A.get_sr(0, 80) + A.get_sr(1, 81) + A.wait(8)
-            k += A.store32(0, 4, 0) + A.wait(8) + A.store32(1, 4, 0) + A.wait(8)
-            # 2) the mov constant through a register-indexed store
-            k += A.mov(5, 0) + A.mov(6, 0x600d0000) + A.wait(8)
-            k += A.store32(6, 4, 5) + A.wait(8)
-            # 3) load 0x20, store 0x20 + 4 (the next slot) = the load half
-            k += A.addr(8, base + 0x20) + A.wait(8) + A.load32(10, 8, 0) + A.wait(8)
-            k += A.mov(11, 1) + A.wait(8) + A.iadd(10, 10, 11) + A.wait(8)
-            k += A.store32(10, 4, 0) + A.wait(8)
-        elif SHAPE == 2:
-            k += A.addr(4, base + 0xe0000) + A.wait(8)
-            k += A.get_sr(0, 80) + A.get_sr(1, 81) + A.wait(8)
-            k += A.mov(5, 0) + A.wait(8)
-            k += A.store32(0, 4, 5) + A.wait(8) + A.store32(1, 4, 5) + A.wait(8)
-        # 4) the EOT colour store (proven: draw60's registers, this script's
-        #    EOT launch; r3 = 0xff000000 | y << 8 | x from r1 + (r1 << 8) + r0).
-        #    Then (shapes 0-2) the constant block 0x20 through the image BO.
-        if SHAPE != 3:
-            k += A.addr(16, IMG) + A.get_sr(0, 80) + A.get_sr(1, 81) + A.wait(8)
+        buf.map[0xf0000:0xf0010] = b'\xef\xbe\xad\xde' * 4
+        k = A.addr(2, base + 0xf0000) + A.wait(8)      # B1 base r2:r3
+        k += A.mov(4, 0x33333333) + A.wait(8)          # B1 value r4
+        if SHAPE == 2:
+            k += A.mov(1, 0) + A.wait(8)               # one change: mov-ed index
+            idx = 1
         else:
-            k += A.addr(16, base + 0x300) + A.get_sr(0, 80) + A.get_sr(1, 81) + A.wait(8)
-        k += A.mov(5, 1) + A.wait(8)
-        k += A.iadd(3, 1, 1) + A.wait(8)
-        for _ in range(7):
-            k += A.iadd(3, 3, 3) + A.wait(8)
-        k += A.iadd(3, 3, 0) + A.wait(8)
-        if SHAPE != 3:
-            k += A.mov(6, 0xff000000) + A.wait(8) + A.iadd(3, 3, 6) + A.wait(8)
-        k += A.mov(12, 0) + A.wait(8)
-        k += A.store32(3, 16, 12) + A.wait(8)
-        if SHAPE != 3:
-            k += A.addr(20, base + 0x20) + A.wait(8) + A.load32(22, 20, 12) + A.wait(8) + A.store32(22, 16, 12) + A.wait(8)
-        if SHAPE in (1, 2, 3):
+            k += A.mov(0, 0) + A.wait(8)               # B1 index r0 = 0
+            idx = 0
+        k += A.store32(4, 2, idx) + A.wait(8)
+        if SHAPE in (1, 2):
             k += A.end()
         assert len(k) < 0x7c0, len(k)
         code.map[FEO:FEO + len(k)] = k
         ls = 0x1001f | (((usc + FEO) & 0xffffffff) >> 6) << 38
-        ls = (ls & ~0xf0) | 4
+        ls = (ls & ~0xf0) | chunks << 4
         code.map[E0:E0 + 10] = struct.pack('<QH', ls, 0x0108)
-        prog = [2, ((usc + E0) & 0xffffffff) | 4]
-        if SHAPE != 3:
-            f32[0:2] = prog      # shapes 0-2: the EOT rides r32[0..1] (--progs)
-        else:
-            # shape 3: word 1 (+4/+8) = the EOT program, word 2 = the (still
-            # unknown) load word; word 0 quiet so the shader binds nothing
-            EOT_PRG = prog
-            print('EOT probe 3: fragment block word 1/2 = %#x/%#x, %#x/%#x'
-                  % (EOT_PRG[0], EOT_PRG[1], EOT_LOAD[0], EOT_LOAD[1]), flush=True)
-        print('EOT probe %d: kernel %d B at code+%#x, EOT program %s, first target %s'
+        prog = [2, ((usc + E0) & 0xffffffff) | 4 * chunks]
+        f32[0:2] = prog      # the EOT rides r32[0..1] (--progs)
+        print('EOT probe %d: kernel %d B at code+%#x, EOT program %s, '
+              'target buf+0xf0000 index %s%s'
               % (SHAPE, len(k), FEO, ' '.join('%#x' % x for x in prog),
-                 'buf+0x300' if SHAPE == 3 else 'IMG'), flush=True)
+                 'r1' if SHAPE == 2 else 'r0',
+                 '' if SHAPE == 0 else ' + A.end'), flush=True)
+
+    if a.eot_sr12:
+        # (B1) required probe: read the 12 EOT special registers into the main
+        # BO.  B1's exact store form (address base, value in r0, index in r1 =
+        # 0, store32, waits) with the one change that the value comes from
+        # get_sr(N) instead of a mov; the base moves to the next word each
+        # time.  Registers r0..r3 only; proven launch word chunks<<4 = 0x20 and
+        # the EOT slot r32[0..1] via --progs.
+        E0, chunks = 0x3000, 2
+        FEO = E0 + 0x40
+        buf.map[0xe0000:0xe0030] = b'\xef\xbe\xad\xde' * 12
+        k = A.mov(1, 0) + A.wait(8)
+        for sr in range(12):
+            k += A.addr(2, base + 0xe0000 + 4 * sr) + A.wait(8)
+            k += A.get_sr(0, sr) + A.wait(8)
+            k += A.store32(0, 2, 1) + A.wait(8)
+        k += A.end()
+        assert len(k) < 0x7c0, len(k)
+        code.map[FEO:FEO + len(k)] = k
+        ls = 0x1001f | (((usc + FEO) & 0xffffffff) >> 6) << 38
+        ls = (ls & ~0xf0) | chunks << 4
+        code.map[E0:E0 + 10] = struct.pack('<QH', ls, 0x0108)
+        prog = [2, ((usc + E0) & 0xffffffff) | 4 * chunks]
+        f32[0:2] = prog
+        print('EOT sr12 program %s: kernel %d B at code+%#x, 12 SR words -> '
+              'buf+0xe0000 (B1 store form)' % (' '.join('%#x' % x for x in prog),
+                                               len(k), FEO), flush=True)
 
     if a.bg_sr:
         E3, chunks = 0x3400, 2
@@ -1162,19 +1156,14 @@ def main():
                   ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
             if a.img_out:
                 open(a.img_out, 'wb').write(bytes(img.map[:EW * EW * 4]))
-        if a.eot_pbe is not None and a.eot_pbe != 3:
-            w = struct.unpack_from('<8I', buf.map, 0xe0000)
-            print('EOT probe %d: buf+0xe0000 %s' % (a.eot_pbe, ' '.join('%08x' % x for x in w)), flush=True)
-            if img is not None:
-                wi = struct.unpack_from('<%dI' % (len(img.map) // 4), img.map, 0)
-                hit = [j for j, x in enumerate(wi) if x != 0xdeadbeef]
-                print('EOT probe %d: image BO words written %d; first %s' % (a.eot_pbe, len(hit),
-                      ' '.join('%d:%#x' % (j, wi[j]) for j in hit[:4])), flush=True)
+        if a.eot_pbe is not None:
+            w = struct.unpack_from('<8I', buf.map, 0xf0000)
+            print('EOT probe %d: buf+0xf0000 %s' % (a.eot_pbe, ' '.join('%08x' % x for x in w)), flush=True)
+        if a.eot_sr12:
+            w = struct.unpack_from('<12I', buf.map, 0xe0000)
+            print('EOT sr12: buf+0xe0000 %s' % ' '.join('%08x' % x for x in w), flush=True)
         if a.eot_store == 'flag':
             print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
-    if a.eot_pbe == 3:
-        print('EOT probe 3: colour word at buf+0x300 = %#x' % struct.unpack_from('<I', buf.map, 0x300)[0],
-              flush=True)
     # an after-job compute check runs from the shell script
     return res
 

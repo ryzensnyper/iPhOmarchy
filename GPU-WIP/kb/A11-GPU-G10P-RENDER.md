@@ -3357,3 +3357,147 @@ draw60 at 1080×1920 had **non-zero pages `0x70000..0x73000`** in its dump **[de
 | draw62a | T2 `--rt-apple3 256,128 --img-big 256,128,80,81` (old viewport) | 1300 px in tiles (3..4, 2..3): the triangle centred at (128, 128) with scale 64 — the viewport bug |
 | draw62b | T2 with the viewport fixed | **10 506 px** (area ≈ 10 486) — **non-square targets work** |
 | draw63 | T5 1080×1920 full-screen triangle, viewport fixed, `--frag-prog 2 --dump` | completes; FS hits **all 34 columns (sr0) and all 60 rows (sr1)**; region headers end at **0x3C00 B** (= 16 · 5 · 12 · 16, as predicted); post-render compute OK; free list used |
+
+## Full-screen image and the EOT path, second try (offline, 2026-12-06, eleventh session)
+
+Labels: **[proven]** = device-tested; **[static]** = decoded from the kext / Apple's binaries / the XML / the local corpus; **[dry]** = checked only by the offline harness and the assembler; **[hypothesis]** = consistent but unproven; **[unknown]** = no evidence. No device access this round. Every new shader was assembled and disassembled, every recipe was parsed by the script's argparse and run through the in-memory fakes, and every BO was hashed; none of that is a hardware result.
+
+### 1. The proof itself (D0), because it changed the numbers below
+
+The tenth-session harness hashed the record, the 1 MiB main BO and `--img-out` bytes. It missed the **out BO** (the post-render compute's result) and the **USC code BO** (every shader), so `main()` truncated after `--dump` still passed. The harness now adds two columns and keeps the old three:
+
+| column | bytes hashed |
+|---|---|
+| `record` | the job record (old) |
+| `buf` | the 1 MiB main BO (old) |
+| `out` | `--img-out` bytes (old) |
+| `bos` | **every** BO the script creates, sorted: `addr:size:bytes` (new) |
+| `stdout` | the script's captured stdout (new) |
+
+`--bo-detail` prints the per-BO sha256 and every stdout line behind a digest. `--compare-base SCRIPT` replays every vector on an older script and classifies each one as `same`, `intentional` (named set), `new` (the base cannot parse the option) or `DIFF`; any `DIFF` exits non-zero. `--trunc-check` builds a temp copy under `/tmp/opencode` whose `main()` ends immediately after the `--dump` block and requires the `bos` and `stdout` columns to differ while `record` and `buf` stay equal. It never touches the tracked file.
+
+**Measured against `0d436f6`** (the same harness, `--compare-base /tmp/opencode/gpu11/g10p-ta-0d436f6.py`):
+
+    compare: 34 same, 6 intentional, 9 new, 0 unexplained
+
+- **34 vectors**: all five columns identical.
+- **6 intentional**: `pbe-desc`, `pbe-tib`, `tib-desc`, `tenth-eot-probe1` (the EOT probe is the B1 store form now, not the round-9 shape) and `eot-probe0`/`eot-probe2` (same reason).
+- **9 new**: `img-big-1080`, `img-big-odd`, `ninth-img512`, `ninth-img1080-256`, `ninth-1080-full`, `ninth-1080-a3` (they now pass `--img-rowtab`, which `0d436f6` rejects) and `eot-sr12`, `img-rowtab-256`, `img-rowtab-1080` (new vectors).
+- The negative control is the truncated copy itself: `--compare-base` against it reports **17 unexplained** and exits 1, so the comparison is not vacuous.
+- `trunc-check: ok (baseline; record/buf unchanged=True, bos/stdout differ=True)`.
+- `py_compile` and `--r64-check --taj2-check --s3d-check --rt-apple2-check --rt-apple3-check --imgbig-check --retired-check --trunc-check` all pass (rc 0).
+
+The old `rt-apple3` check expected the pre-`0d436f6` viewport order and failed against `0d436f6` too; it now expects `(540, 540, 960, -960, 0, 1)`, the order the script writes after the device fix.
+
+### 2. (A) Full-screen image: the per-row base table
+
+#### 2.1 What the device established
+
+- **The register-index store is the only proven FS store.** `store32 r3, [dr6], r2` writes at `base + 4·r2`; the index register wraps at **65 536 elements** (draw55's pixel at index 89 carries y = 128's colour) **[proven: draw53–55]**.
+- **Adding to the base low word reads the base as 0.** draw57–58 ran `addr(6, IMG)` then `iadd(6, 6, 2)`, with `IMG = 0x800400000` (`gen = 0x800000000`). The MMU logged writes at `0x80001c4c0`, `0x800009140`, `0x80000c440` and `0x8000145c0` **[proven: device logs]**. Those are `0x8_0000_0000 + (y·W + x)·4`: the **high** word 0x8 is right and the **low** word is the offset alone, so r6 read as 0 and the `0x00400000` that `mov` had put there was not added. Moving `addr(6, IMG)` to the program start (draw57c) did not help, so it is not a move/use hazard in the obvious sense. The same `iadd` form on the index and colour registers r2/r3 works. **Why** the ALU-on-base case fails is **[unknown]**: operand encoding, register-pair class, or a rule that a store base cannot be written by `iadd` are all consistent with the four VAs. Practical rule: **never ALU a register that also feeds a store base**.
+- **There is no 32-bit index in the XML forms we decode.** `memindex` case 1 is a **16-bit sign-extended immediate** (imm bits 0:15, bit 16 = 1, bit 17 = 0) and the register-index field is 8 bits plus size/zx, i.e. 16-bit index **[static: `tools/g10p_isa/G10P.xml`]**. `store32_imm` emits it (bit 26 = 1) but cannot carry `y·W + x` past 32 767, so it cannot be the full-frame route. The round-9 probes used an immediate of 0, which is why their computed index was never used **[static + the round-10 review]**.
+- **The DA/xor_load route was never implemented** and is retired rather than left looking usable **[unknown]**.
+
+#### 2.2 The implemented route: one base per row (band height 1)
+
+`--img-rowtab` is the (A1) per-band base with **band height 1**. The host writes `H` 32-bit low words into the main BO at `buf+0x58000`:
+
+    table[y] = (IMG + y·W·4) & 0xffffffff
+
+`0x58000..0x70000` is free: the three per-unit buffers end at `0x40000 + 3·0x8000 = 0x58000`, and the region array starts at `0x70000`. The script asserts `H·4 <= 0x18000` (H ≤ 24 576), `W <= 0x10000` (x must fit the 16-bit index) and the existing whole-image `(IMG & 0xffffffff) + isz <= 2^32` check (so the constant high word is valid).
+
+The FS is 272 B and uses **r0..r7 only**:
+
+    r0 = sr80 (x), r1 = sr81 (y)
+    r3 = 0xff000000 | (y << 8) | x        (the colour; r5 = 0xff000000)
+    addr r4, buf+0x58000                   (table base pair r4:r5)
+    load32 r6, [dr4 + r1*4]                (r6 = table[y])
+    mov r7, IMG >> 32                      (0x8 on the phone, 0x80 in the dry run)
+    store32 r3, [dr6], r0                  (index = x, 4·x bytes)
+
+No instruction writes r6 or r7 after the load/mov; the store's own index adds x. This is a **band base with band height 1**: `store32` never sees an index above W−1 (≤ 65 535), and the base is never ALU-ed. A band table with height h > 1 would use `base = table[y/h]` and `index = (y mod h)·W + x` (still < 65 536 when h·W ≤ 65 536); it needs one more multiply/modulo on the index, is not implemented, and is the natural next step if the per-row table is too big or the load cost matters. For 1080 wide, h = 60 gives 32 bands.
+
+**Ranking of the routes:**
+
+1. **Per-row/per-band base table (implemented).** Proven store form; one new hardware assumption: a base loaded by `load32` behaves like an `addr`/`mov` base. **[dry; the assumption is unknown on the device.]**
+2. **Band table, height > 1.** Same assumption, fewer entries, more index ALU. Not implemented. **[hypothesis]**
+3. **A real 32-bit index.** No encodable form found; the XML cases are 16-bit. **[static negative; unknown whether another form exists.]**
+4. **ALU the base.** Rejected by draw57–58. **[proven negative]**
+5. **DA / xor_load address building.** Never implemented. **[unknown, retired]**
+
+#### 2.3 Launch word, registers and the arithmetic at 1080×1920
+
+The proven launch word is `0x1001f | (code>>6) << 38` with its bits 4..7 replaced by `chunks << 4`; `chunks = 2` gives `0x20`, so the low word is `0x1003f` before the address. The EOT/background pair is `{2, (usc + offset) | 4·chunks} = {2, … | 8}` **[proven: draw36 / B1]**. The driver's own test-kernel model in `tools/g10p-check.py` treats one chunk as 16 register halves = 8 32-bit registers, so `chunks = 2` allocates r0..r15 **[static/tool model]**; B1 used r0..r6, and every new shader here stays inside **r0..r7**, a strict subset, so none of this depends on the wider allocation.
+
+At 1080×1920: `isz = 0x7E9000`, the table is 1920·4 = 7680 B, the last row's low word is `0x00400000 + 1919·4320 = 0x00BE7B20` (no carry), and the last pixel is index 2 073 599. The dry run checks the table entries, the single `store` (`dr6`, `r3`, `r0.sx`), the `load` from `dr4` indexed by `r1`, `mov r7, 128`, and that no register above r7 appears in the disassembly (`--imgbig-check`).
+
+**Not proven:** the loaded base is accepted by the device; the store lands; a second loaded base on the next row does not alias; the 8.3 MB BO is fully writable. Those are the T1/T2/T3 questions.
+
+### 3. (B) The end-of-tile path
+
+#### 3.1 Correction to KB 10 §2
+
+KB 10 §2 says B1 "reads into r0, stores at index 0 through an `addr` base, ends with `A.end()`". The draw36 log does not support "index 0": round 7's **B1** was `--eot-store 64`, the **image-store** kernel:
+
+    sr80 → r0, sr81 → r1; r2 = (y << sh) + x; r3 = colour;
+    addr(6, IMG); store32(3, 6, 2); end
+
+with the launch word `chunks << 4` (0x20) and the EOT pair at `r32[0..1]`; it wrote four words at the tile origins **[proven: draw36; log7-B1.txt]**. The `--eot-store flag` variant in the script (`addr(2, buf+0xf0000); mov(4, 0x33333333); mov(8, 0); store32(4, 2, 8)`) was **never in the draw36 log** and is **[unknown]** on hardware. The "index 0" sentence describes that flag variant, not the proven run. Treat the proven facts as: the launch word, the EOT slot, `addr`-base + `store32` + `A.end`, and r0..r6; not the flag kernel's specific registers.
+
+#### 3.2 The B1-form probes (`--eot-pbe 0|1|2`)
+
+Every new probe keeps the proven **form**: an `addr` base pair, a `mov` value, `store32`, waits, `A.end`, the launch word `chunks << 4` with chunks = 2, and the EOT slot `r32[0..1]` via `--progs`. The value is a constant `0x33333333` at `buf+0xf0000` instead of the per-pixel colour, because a constant is unambiguous in a read-back. The three shapes differ from each other in exactly one thing:
+
+| shape | kernel | the one variable |
+|---|---|---|
+| 0 | `addr(2, buf+0xf0000); mov(4, 0x33333333); mov(0, 0); store32(4, 2, 0)` | no `A.end` (96 B) |
+| 1 | shape 0 + `A.end()` | the B1 tail (124 B) |
+| 2 | shape 1, index from a `mov`-ed r1 instead of r0 | a register index that is not the zero register (124 B) |
+
+The kernel is 96/124 B at `code+0x3040`; the ESL is at `code+0x3000`; the program is `{2, (usc+0x3000) | 8}`. **No fragment block word 2 or 4 is touched.** Shape 3 (the fragment-block programme) is removed: it replaced word 2 (the FS programme) and set word 4 ≠ 0, which is the known −110 (draw59), and `--eot-pbe 3` now exits with that reason.
+
+**What each outcome means.** `EOT probe N: buf+0xf0000 33333333 …` ⇒ the EOT ran and stored ⇒ the launch word, slot, `addr` base and `store32` are all good, and the only question left is the EOT's ability to read the state it needs. `deadbeef …` ⇒ the EOT did not store (or the store was lost); compare shape 0 vs 1 to separate a missing `A.end` from the launch/slot. A fault at an address with the FS-side low word (`0x18001_e0340` in draw59c) ⇒ the EOT's data view is not the main BO **[hypothesis]**.
+
+**Not proven:** any shape on hardware. The dry run cannot execute the store, so its `deadbeef` read-back is expected and says nothing.
+
+#### 3.3 The 12-SR probe (`--eot-sr12`)
+
+B1's proven store form, one store per special register:
+
+    mov(1, 0)
+    for N in 0..11: addr(2, buf+0xe0000+4N); get_sr(0, N); store32(0, 2, 1)
+    end
+
+Registers r0..r2, 914 B at `code+0x3040`, the same launch word and EOT slot. The read-back is `EOT sr12: buf+0xe0000 …` after `--post-compute`. It answers three things at once: whether the EOT shader can read sr0..sr11 at all; whether any of them is nonzero at entry (a PDS/uniform clue); and whether the draw59c fault was the read-back base rather than the stores. It is a different kernel from B1 (twelve values, twelve bases) but uses only B1's proven store mechanics; the one thing under test is the **source** of the value (`get_sr` instead of `mov`). **[dry; device unknown.]**
+
+#### 3.4 The PBE descriptor hand-over
+
+From the kext (KB 9 §4.2, unchanged): `getEOTProgramVariant` returns one of four precompiled EOT variants; the variant carries a bitmask at `+0x1a0` and 24-byte descriptors at `+0x258 + 24·i`; `emitEndOfTileArgumentsEarly` copies `0x80` bytes per selected descriptor into the **EOT PDS** buffer, and `emitEndOfTileArgumentsLate` emits the state-loader entry (type `0xa`) that points at that buffer **[static]**. The fragment block is the FS's own state: word 4 ≠ 0 is a −110 **[proven: draw59]**, and words 2/4 are not the EOT's program slot. The EOT's program slot is `r32[0..1]` (0x15378/0x15380) **[proven: draw36 / static kext]**.
+
+**Hand-over hypothesis:** the PDS is a firmware-private buffer selected by the EOT variant; userspace cannot name it from the fragment block, and our script has no way to write the `0x80`-byte copy. The missing pieces are the EOT variant pointer (`[fb+0xba8]`, KB 9 §4.2) and the PDS allocation/offset for our job **[unknown]**. A kernel patch could reproduce the copy, but it would need both, and there is no device this round to test a wrong guess; D2 was therefore **not attempted** (no worktree, no patch, no build). This is a deliberate stop, not a proof that the route is impossible.
+
+**Descriptor-free route (unchanged):** FS → tilebuffer (a6223 write), EOT tilebuffer read (a2767) → store. The EOT store half is exactly what §3.2/§3.3 measure; the tilebuffer half still needs the a6223 descriptor and the EOT's read descriptor **[unknown]**. Do not start it until a probe in §3.2 stores.
+
+### 4. (C) Varyings
+
+Deferred. (A) is only **[dry]** until the loaded-base store lands, and (B) has no device result at all. Varyings need an FS input path and the same fragment-block/EOT hand-over that is still open; adding them now would stack an unproven input layout on an unproven output path. No new claim.
+
+### 5. Script and harness changes (all additive; defaults unchanged)
+
+| change | status |
+|---|---|
+| `--img-rowtab` | new; explicit only; large/odd `--img-big` without it exits with a message pointing at it |
+| `--img-imm`, `--img-ds 2`, `--img-da` | retired: clear `SystemExit`; `--img-ds 2` was an assert, now a refusal |
+| `--eot-pbe 0|1|2` | rebuilt in B1's store form (addr/mov/store32/end, chunks<<4, r32[0..1], r0..r7); shape 3 rejected |
+| `--eot-sr12` | new: 12 SRs into `buf+0xe0000` in B1's store form; mutually exclusive with the other `code+0x3000` probes |
+| old `--img-big` immediate path | gone: its immediate is always 0, so it could never store the computed index |
+
+`py_compile` and every `--*-check` pass. The six feature strings match `0d436f6` exactly: `post-render compute` 1/1, `pixels written` 2/2, `FS lin_id` 1/1, `invocations: end of tile` 1/1, `VS threads` 1/1, `img_out` 4/4 (old/new). The intentional vector list is in §1.
+
+### 6. What is not verified
+
+- The loaded-base store, the 256×256 and 1080×1920 row tables, and every EOT probe are **dry-run only**.
+- The draw57 cause is still unknown; the row table avoids it rather than explaining it.
+- The PBE descriptor hand-over is static decode + hypothesis; no PDS address was captured.
+- The descriptor-free tilebuffer route has no new evidence.
+- No device access, no kernel patch, no build, nothing pushed.

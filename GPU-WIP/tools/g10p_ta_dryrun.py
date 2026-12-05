@@ -22,10 +22,15 @@ The harness never opens a device: Dev/BO/heaps/run_kernel/debugfs_file/
 parameter_buffer and os.open/os.write are all replaced before main() runs.
 """
 import argparse
+import contextlib
 import hashlib
+import io
 import os
+import re
+import shutil
 import struct
 import sys
+import tempfile
 import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'g10p_isa'))
@@ -172,10 +177,10 @@ VECTORS = [
         '--r16-mtile', '--post-compute', '--vs0', '3',
         '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--frag-prog', '4',
-        '--img-big', '1080,1920,80,81']),
+        '--img-big', '1080,1920,80,81', '--img-rowtab']),
     ('img-big-odd', [
         '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
-        '--frag-prog', '4', '--img-big', '3,5']),
+        '--frag-prog', '4', '--img-big', '3,5', '--img-rowtab']),
     # the sixth-round NEXT-TESTS commands (ninth session): every recipe is run
     # here through argparse and the in-memory fakes, so a typo cannot reach
     # the device.  The image BO and fragment program lengths are checked by
@@ -207,14 +212,15 @@ VECTORS = [
         '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
         '--count', '--rt-apple3', '512,512', '--frag-prog', '4',
-        '--img-big', '512,512,80,81', '--img-out', '/tmp/opencode/ninth-img512.bin']),
+        '--img-big', '512,512,80,81', '--img-rowtab',
+        '--img-out', '/tmp/opencode/ninth-img512.bin']),
     ('ninth-img1080-256', [
         '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
         '--r16-mtile', '--post-compute', '--vs0', '3',
         '--vs-pos', '-0.8,-0.8;0.8,-0.8;0,0.8', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
         '--count', '--rt-apple3', '256,256', '--frag-prog', '4',
-        '--img-big', '1080,1920,80,81',
+        '--img-big', '1080,1920,80,81', '--img-rowtab',
         '--img-out', '/tmp/opencode/ninth-img1080-256.bin']),
     ('ninth-1080-full', [
         '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
@@ -222,7 +228,7 @@ VECTORS = [
         '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
         '--count', '--rt-apple3', '1080,1920', '--frag-prog', '4',
-        '--img-big', '1080,1920,80,81',
+        '--img-big', '1080,1920,80,81', '--img-rowtab',
         '--img-out', '/tmp/opencode/ninth-1080-full.bin']),
     # the PBE (fixed-function) route probe (ninth session, D1 4.1): the FS
     # stores nothing, the descriptor sits in fragment block word 1+0x10..+0x18
@@ -256,21 +262,71 @@ VECTORS = [
         '--geom', '--r16-mtile', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
         '--rt-apple3', '512,512', '--frag-prog', '2', '--eot-pbe', '1']),
-    ('tenth-eot-probe3', [
+    # eleventh-session vectors: the B1-exact EOT shapes, the 12-SR probe and
+    # the per-row base table (the full-screen image without a 32-bit index)
+    ('eot-probe0', [
         '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs',
-        '--geom', '--r16-mtile', '--draw', '3',
-        '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
-        '--rt-apple3', '512,512', '--frag-prog', '4', '--pbe-desc', '512,512',
-        '--eot-pbe', '3', '--img-big', '512,512']),
+        '--geom', '--draw', '3', '--vdm-state', '0x48004000,2,4',
+        '--ppp', 'apple', '--rt-apple3', '128,128', '--frag-prog', '2',
+        '--eot-pbe', '0']),
+    ('eot-probe2', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs',
+        '--geom', '--draw', '3', '--vdm-state', '0x48004000,2,4',
+        '--ppp', 'apple', '--rt-apple3', '128,128', '--frag-prog', '2',
+        '--eot-pbe', '2']),
+    ('eot-sr12', [
+        '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs',
+        '--geom', '--draw', '3', '--vdm-state', '0x48004000,2,4',
+        '--ppp', 'apple', '--rt-apple3', '128,128', '--frag-prog', '2',
+        '--eot-sr12']),
+    ('img-rowtab-256', [
+        '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+        '--frag-prog', '4', '--img-big', '256,256,80,81', '--img-rowtab']),
+    ('img-rowtab-1080', [
+        '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+        '--frag-prog', '4', '--img-big', '1080,1920,80,81', '--img-rowtab',
+        '--img-out', '/tmp/opencode/rowtab-1080.bin']),
     ('ninth-1080-a3', [
         '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
         '--r16-mtile', '--post-compute', '--vs0', '3',
         '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
         '--vdm-state', '0x48004000,2,4', '--ppp', 'apple', '--f32', '11=0x300',
         '--count', '--rt-apple3', '1080,1920', '--frag-prog', '4',
-        '--img-big', '1080,1920,80,81',
+        '--img-big', '1080,1920,80,81', '--img-rowtab',
         '--img-out', '/tmp/opencode/ninth-1080-a3.bin']),
 ]
+
+
+# D0 equivalence, from the eleventh session: these vectors intentionally
+# differ from the 0d436f6 base script.  Everything else must match in all five
+# hash columns (record, main BO, --img-out bytes, every BO, stdout).
+INTENTIONAL_DIFFS = {
+    'pbe-desc': 'EOT probe is the B1-exact kernel now',
+    'pbe-tib': 'EOT probe is the B1-exact kernel now',
+    'tib-desc': 'EOT probe is the B1-exact kernel now',
+    'tenth-eot-probe1': 'EOT probe is the B1-exact kernel now',
+    'eot-probe0': 'B1-exact shape 0 (was the round-9 shape)',
+    'eot-probe2': 'B1-exact shape 2 (was the round-9 shape)',
+    'img-big-1080': '--img-rowtab added (per-row base table)',
+    'img-big-odd': '--img-rowtab added (per-row base table)',
+    'ninth-img512': '--img-rowtab added (per-row base table)',
+    'ninth-img1080-256': '--img-rowtab added (per-row base table)',
+    'ninth-1080-full': '--img-rowtab added (per-row base table)',
+    'ninth-1080-a3': '--img-rowtab added (per-row base table)',
+}
+
+# Vectors the 0d436f6 base cannot parse at all (the eleventh-session options).
+NEW_IN_BASE = {
+    'eot-sr12': 'new --eot-sr12 vector',
+    'img-rowtab-256': 'new row-table vector',
+    'img-rowtab-1080': 'new row-table vector',
+    'img-big-1080': '--img-rowtab (base has no such option)',
+    'img-big-odd': '--img-rowtab (base has no such option)',
+    'ninth-img512': '--img-rowtab (base has no such option)',
+    'ninth-img1080-256': '--img-rowtab (base has no such option)',
+    'ninth-1080-full': '--img-rowtab (base has no such option)',
+    'ninth-1080-a3': '--img-rowtab (base has no such option)',
+}
 
 
 class FakeBO:
@@ -392,7 +448,8 @@ def install_fakes(mod):
 
 
 def run_vector(script, argv):
-    """Run one vector; return (module, BOs, record bytes, main 1 MiB BO)."""
+    """Run one vector; return (module, BOs, record bytes, main 1 MiB BO,
+    the script's stdout as bytes)."""
     mod = load_script(script)
     bos, fake_os = install_fakes(mod)
     saved, saved_open = sys.argv, mod.__dict__.get('open')
@@ -400,8 +457,10 @@ def run_vector(script, argv):
     fake_open = _FakeFile(files)
     sys.argv = ['g10p-ta.py'] + argv
     mod.open = fake_open
+    out = io.StringIO()
     try:
-        rc = mod.main()
+        with contextlib.redirect_stdout(out):
+            rc = mod.main()
     finally:
         sys.argv = saved
         mod.open = saved_open
@@ -414,16 +473,85 @@ def run_vector(script, argv):
     if len(buf) != 1:
         raise SystemExit('expected one %#x-byte BO, got %d' % (mod.BO_SIZE, len(bos)))
     rec = b''.join(fake_os.written)
-    return mod, bos, rec, buf[0]
+    return mod, bos, rec, buf[0], out.getvalue().encode()
+
+
+def bo_digest(bos):
+    """sha256 over every BO, address + size + bytes (sorted, deterministic).
+
+    This is what the tenth-session proof was missing: the record and the
+    1 MiB buffer did not cover the out BO (the post-render compute's
+    result) or the USC code BO (every shader), so a truncated main()
+    that dropped the read-back still passed.
+    """
+    h = hashlib.sha256()
+    for b in sorted(bos, key=lambda b: (b.addr, b.size, bytes(b.map)[:64])):
+        h.update(b'%016x:%016x:' % (b.addr, b.size))
+        h.update(bytes(b.map))
+        h.update(b'\n')
+    return h.hexdigest()
 
 
 def digest_vector(script, argv):
-    mod, _, rec, buf = run_vector(script, argv)
+    mod, bos, rec, buf, stdout = run_vector(script, argv)
     # the --img-out bytes are part of a vector's result (they are where the
     # device's image would be written), so a recipe switch changes the hash
     outs = b''.join(b'%s:%s' % (k.encode(), bytes(v)) for k, v in sorted(getattr(mod, 'last_files', {}).items()))
     return (hashlib.sha256(rec).hexdigest(), hashlib.sha256(bytes(buf.map)).hexdigest(),
-            hashlib.sha256(outs).hexdigest()), rec
+            hashlib.sha256(outs).hexdigest(), bo_digest(bos),
+            hashlib.sha256(stdout).hexdigest()), rec
+
+
+def detail_vector(script, argv):
+    """The per-BO and stdout detail behind digest_vector, for evidence."""
+    mod, bos, rec, buf, stdout = run_vector(script, argv)
+    print('  stdout %s' % hashlib.sha256(stdout).hexdigest())
+    for line in stdout.decode('utf-8', 'replace').splitlines():
+        print('    | %s' % line)
+    for b in sorted(bos, key=lambda b: (b.addr, b.size)):
+        print('  BO %#012x size %#x sha256 %s' %
+              (b.addr, b.size, hashlib.sha256(bytes(b.map)).hexdigest()))
+
+
+
+def compare_check(script, base):
+    """Run every vector on the new script and on an older base, name by name.
+
+    Returns 0 only when each vector is either byte-identical in all five
+    columns, in the named intentional set, or unparseable by the base for a
+    named new option.  Any other difference is printed and fails.
+    """
+    same = intent = new = bad = 0
+    for name, argv in VECTORS:
+        try:
+            got, _ = digest_vector(script, argv)
+        except SystemExit as e:
+            print('%-16s NEW-SCRIPT-FAIL %s' % (name, e))
+            bad += 1
+            continue
+        try:
+            ref, _ = digest_vector(base, argv)
+        except SystemExit as e:
+            if name in NEW_IN_BASE:
+                print('%-16s new (%s)' % (name, NEW_IN_BASE[name]))
+                new += 1
+            else:
+                print('%-16s UNEXPLAINED-SKIP %s' % (name, e))
+                bad += 1
+            continue
+        if got == ref:
+            print('%-16s same' % name)
+            same += 1
+        elif name in INTENTIONAL_DIFFS:
+            print('%-16s intentional (%s)' % (name, INTENTIONAL_DIFFS[name]))
+            intent += 1
+        else:
+            print('%-16s DIFF record %s.. -> %s.., bos %s.. -> %s..'
+                  % (name, ref[0][:12], got[0][:12], ref[3][:12], got[3][:12]))
+            bad += 1
+    print('compare: %d same, %d intentional, %d new, %d unexplained'
+          % (same, intent, new, bad))
+    return 1 if bad else 0
 
 
 def r64_check(script):
@@ -594,7 +722,7 @@ def rt_apple3_check(script):
     ok = True
     base = ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple']
 
-    mod, bos, rec, buf = run_vector(script, base + ['--rt-apple3', '1080,1920'])
+    mod, bos, rec, buf, _out = run_vector(script, base + ['--rt-apple3', '1080,1920'])
     r32 = struct.unpack_from('<8I', rec, R32_OFF)
     f32 = struct.unpack_from('<15I', rec, F32_OFF)
     f64 = struct.unpack_from('<19Q', rec, F64_OFF)
@@ -612,14 +740,16 @@ def rt_apple3_check(script):
         ok = False
 
     clip = _find_block(mod, buf, 0xc00, 9)
-    exp = (0xc00, 33, 59, 540.0, 960.0, 540.0, -960.0, 0.0, 1.0)
+    # translate X, scale X, translate Y, scale Y (Asahi cmdbuf.xml): the
+    # 0d436f6 device fix; the old check still expected the pre-fix order
+    exp = (0xc00, 33, 59, 540.0, 540.0, 960.0, -960.0, 0.0, 1.0)
     if clip is None or tuple(clip[:3]) != exp[:3] or \
             struct.unpack('<6f', struct.pack('<6I', *clip[3:])) != exp[3:]:
         print('FAIL: --rt-apple3 clip/viewport block %r' % (clip,))
         ok = False
 
     # --rt-apple2 alone must keep its old square clip and default TERMINATE0
-    mod2, _, _, buf2 = run_vector(script, base + ['--rt-apple2', '1080,1920'])
+    mod2, _, _, buf2, _ = run_vector(script, base + ['--rt-apple2', '1080,1920'])
     term2 = _find_block(mod2, buf2, 0x02000000, 3)
     clip2 = _find_block(mod2, buf2, 0xc00, 9)
     if term2 is None or term2[1] != 0x00040001:
@@ -630,7 +760,7 @@ def rt_apple3_check(script):
         ok = False
 
     # an explicit --term wins over --rt-apple3
-    mod3, _, _, buf3 = run_vector(script, base + ['--rt-apple3', '1080,1920',
+    mod3, _, _, buf3, _ = run_vector(script, base + ['--rt-apple3', '1080,1920',
                                                   '--term', '0x12345'])
     term3 = _find_block(mod3, buf3, 0x02000000, 3)
     if term3 is None or term3[1] != 0x12345:
@@ -640,7 +770,7 @@ def rt_apple3_check(script):
     # the draw53 recipe `--rt W --rt-apple2 W,H` must also accept a W that is
     # not a multiple of 32 when an apple option derives the geometry
     try:
-        mod4, _, _, buf4 = run_vector(script, base + ['--rt', '1080',
+        mod4, _, _, buf4, _ = run_vector(script, base + ['--rt', '1080',
                                                       '--rt-apple3', '1080,1920'])
     except AssertionError as e:
         print('FAIL: --rt 1080 + --rt-apple3 asserted: %s' % (e,))
@@ -657,12 +787,12 @@ def rt_apple3_check(script):
 
 
 def imgbig_check(script):
-    """Check --img-big's size-checked BO and the untouched 1 MiB path."""
+    """Check --img-big's size-checked BO, the row-table FS and the plain --img path."""
     ok = True
     base = ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
             '--frag-prog', '4']
 
-    mod, bos, rec, buf = run_vector(script, base + ['--img-big', '1080,1920'])
+    mod, bos, rec, buf, _out = run_vector(script, base + ['--img-big', '1080,1920', '--img-rowtab'])
     isz = (1080 * 1920 * 4 + 0xfff) & ~0xfff
     big = [b for b in bos if b.size == isz]
     if len(big) != 1 or big[0].addr != 0x8000400000:
@@ -672,42 +802,56 @@ def imgbig_check(script):
         print('FAIL: --img-big base low word + offset carries')
         ok = False
 
+    # the row table is in the main BO at +0x58000: H 32-bit low words, entry y
+    # = IMG + y*W*4 (the full-screen FS never sees a >65 535 index)
+    tab = struct.unpack_from('<4I', buf.map, 0x58000)
+    if tab != (0x00400000, 0x00400000 + 1080 * 4, 0x00400000 + 2 * 1080 * 4,
+               0x00400000 + 3 * 1080 * 4):
+        print('FAIL: row table %r' % (tab,))
+        ok = False
+
     # the old --img path must still get exactly one extra 1 MiB image BO
-    _, bos2, _, _ = run_vector(script, base + ['--img', '64,80,81'])
+    _, bos2, _, _, _ = run_vector(script, base + ['--img', '64,80,81'])
     if len([b for b in bos2 if b.size == 0x100000]) != 2:
         print('FAIL: plain --img image BO changed (%d 1 MiB BOs)'
               % len([b for b in bos2 if b.size == 0x100000]))
         ok = False
 
-    # the tenth session: the store index is the store's own immediate (16 bits
-    # per store, the high half's index an immediate add of 0x10000); base and
-    # data registers come from mov(16)/mov(3) and carries come only from the
-    # immediate - no register arithmetic on the base
+    # the full-screen FS: one proven register-index store, base in r6:r7 (the
+    # row base loaded from the table + the constant high word), data r3 and
+    # index r0 = x; never a register above r7
     code = [b for b in bos if b.addr == 0x2c00000000][0].map
-    cs = disasm_mod.disassemble(bytes(code[0x2840:0x2840 + 0x7c0]))[0]
-    sts = [a for _, _, a in cs if a.split()[:1] in (['store'], ['a8132'])]
-    # the single store is the XML store with Ot = 1 (an immediate index, the
-    # disassembler's label for it is a8132) on base dr16 (r16:r17), data r3
-    sts = [a for _, _, a in cs if a.split()[:1] in (['store'], ['a8132'])]
-    if not (len(sts) == 1 and 'o3=r16' in sts[0] and 'o2=r3' in sts[0]):
-        print('FAIL: --img-big (%s) stores %r' % (a.img_big, sts))
+    lines, _ = disasm_mod.disassemble(bytes(code[0x2840:0x2840 + 0x7c0]))
+    sts = [a for _, _, a in lines if a.split()[:1] == ['store']]
+    if not (len(sts) == 1 and 'dr6' in sts[0] and 'r3' in sts[0]
+            and 'r0.sx' in sts[0]):
+        print('FAIL: --img-rowtab stores %r' % (sts,))
         ok = False
-    if not any(x.startswith('mov ') and ', 4194304' in x for _, _, x in cs):
-        print('FAIL: --img-big base is not mov r16, 0x400000')
+    if not any(a.startswith('load') and 'dr4' in a and 'r1' in a for _, _, a in lines):
+        print('FAIL: --img-rowtab has no row-table load from dr4 index r1')
+        ok = False
+    if not any(a.startswith('mov') and a.endswith(', 128') for _, _, a in lines):
+        print('FAIL: --img-rowtab has no mov r7, 0x80 high base word')
+        ok = False
+    regs = set()
+    for _, _, a in lines:
+        regs |= set(int(n) for n in re.findall(r'\br(\d+)\b', a))
+    if regs and max(regs) > 7:
+        print('FAIL: --img-rowtab uses r%d (the proven launch word allocates r0..r7)' % max(regs))
         ok = False
     for name, argv in VECTORS:
-        if name.startswith('img-big') or name.startswith('tenth-img'):
-            modv, bosv, recv, _ = run_vector(script, argv)
+        if name.startswith('img-big') or name.startswith('ninth-img') or name == 'ninth-1080-a3':
+            modv, bosv, recv, _, _ = run_vector(script, argv)
             cod = [b for b in bosv if b.addr == 0x2c00000000][0].map
             linesv, _ = disasm_mod.disassemble(bytes(cod[0x2840:0x2840 + 0x7c0]))
-            sv = [a for _, _, a in linesv if a.split()[:1] in (['store'], ['a8132'])]
-            if not sv or not all(a.startswith('a8132') and 'o3=r16' in a and 'o2=r3' in a for a in sv):
+            sv = [a for _, _, a in linesv if a.split()[:1] == ['store']]
+            if not (len(sv) == 1 and 'dr6' in sv[0] and 'r3' in sv[0]):
                 print('FAIL: %s stores %r' % (name, sv))
                 ok = False
-    print('imgbig-check: %s (%#x B BO at %#x, store index = immediate in %d '
-          'stores %s, plain --img untouched)'
-          % ('ok' if ok else 'FAILED', isz, 0x8000400000, len(sts),
-             ' '.join(sts)))
+    print('imgbig-check: %s (%#x B BO at %#x, row table at buf+0x58000, one '
+          'store %s, plain --img untouched)'
+          % ('ok' if ok else 'FAILED', isz, 0x8000400000,
+             sts[0] if sts else '-'))
     return 0 if ok else 1
 
 
@@ -753,6 +897,84 @@ def rt_apple2_check(script):
     return 0 if ok else 1
 
 
+def retired_check(script):
+    """The retired probes must refuse loudly instead of looking usable (D3)."""
+    ok = True
+    base = ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+            '--frag-prog', '4', '--img-big', '1024,768']
+    cases = [
+        ('--img-imm', base + ['--img-imm'], 'retired'),
+        ('--img-ds 2', base + ['--img-ds', '2'], 'retired'),
+        ('--img-da', base + ['--img-da'], 'retired'),
+        ('large --img-big without --img-rowtab', base, '--img-rowtab'),
+        ('--eot-pbe 3', ['--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+                         '--frag-prog', '2', '--eot-pbe', '3'], 'retired'),
+    ]
+    for name, argv, want in cases:
+        try:
+            run_vector(script, argv)
+        except (SystemExit, AssertionError) as e:
+            msg = str(e)
+            if want not in msg:
+                print('FAIL: %s errored without %r: %s' % (name, want, msg[:100]))
+                ok = False
+        else:
+            print('FAIL: %s ran instead of refusing' % name)
+            ok = False
+    print('retired-check: %s (%d retired probes refuse with a reason)'
+          % ('ok' if ok else 'FAILED', len(cases)))
+    return 0 if ok else 1
+
+
+def trunc_check(script):
+    """Self-test: main() cut after --dump must fail the new columns.
+
+    The tenth round's damage was a main() that ended after the --dump loop:
+    the record and the 1 MiB BO were unchanged, so the record/buf hashes
+    passed while the post-render compute, the free-list check and every
+    readback were gone.  With every BO hashed (the out BO carries the
+    post-render compute's word) and stdout hashed, a truncated copy must
+    differ.  The copy goes to a temp directory; the tracked file is never
+    touched.
+    """
+    src = open(script).read()
+    marker = "    if a.eot_store == 'flag':\n        print('EOT store word:"
+    if marker not in src:
+        print('trunc-check: FAILED (cannot find the --dump boundary in %s)' % script)
+        return 1
+    cut = src.index(marker)
+    trunc = src[:cut] + ("    return res\n\n\n"
+                         "if __name__ == '__main__':\n"
+                         "    sys.exit(main())\n")
+    tmpdir = tempfile.mkdtemp(prefix='g10p-trunc-', dir='/tmp/opencode')
+    tpath = os.path.join(tmpdir, 'g10p-ta-trunc.py')
+    try:
+        with open(tpath, 'w') as f:
+            f.write(trunc)
+        name, argv = ('baseline', [
+            '--frag-regs', '--frag-bufs', '16', '--bg-eot', '--progs', '--geom',
+            '--r16-mtile', '--post-compute', '--vs0', '3',
+            '--vs-pos', '-1.0,-1.0;1.0,-1.0;-1.0,1.0', '--draw', '3',
+            '--vdm-state', '0x4800c040,2,4', '--ppp', 'apple'])
+        full, _ = digest_vector(script, argv)
+        cut_, _ = digest_vector(tpath, argv)
+        same = [i for i in range(5) if full[i] == cut_[i]]
+        diff = [i for i in range(5) if full[i] != cut_[i]]
+        # record (0) and the 1 MiB main BO (1) are expected to stay equal;
+        # every BO digest (3) and stdout (4) must catch the truncation.
+        ok = 1 in same and 3 in diff and 4 in diff
+        print('trunc-check: %s (%s; record/buf unchanged=%s, bos/stdout differ=%s)'
+              % ('ok' if ok else 'FAILED', name,
+                 all(i in same for i in (0, 1)),
+                 all(i in diff for i in (3, 4))))
+        if not ok:
+            print('  full   %s' % (full,))
+            print('  trunc  %s' % (cut_,))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--script', default=DEFAULT_SCRIPT,
@@ -769,6 +991,21 @@ def main():
                     help='also check --rt-apple3 TERMINATE0 and its clip/viewport')
     ap.add_argument('--imgbig-check', action='store_true',
                     help='also check --img-big BO size/address and the old --img path')
+    ap.add_argument('--retired-check', action='store_true',
+                    help='also check that the retired probes (--img-imm, --img-ds 2, '\
+                         '--img-da, --eot-pbe 3, a large --img-big without '\
+                         '--img-rowtab) refuse with a reason')
+    ap.add_argument('--bo-detail', action='store_true',
+                    help='after each vector, print every BO (address, size, sha256) '
+                         'and the captured stdout lines')
+    ap.add_argument('--compare-base', default='',
+                    help='D0 equivalence proof: also run every vector on this older '
+                         'g10p-ta.py and require identical hashes except the named '
+                         'intentional vectors (e.g. the 0d436f6 script)')
+    ap.add_argument('--trunc-check', action='store_true',
+                    help='self-test: a temp copy of --script whose main() ends after '
+                         '--dump must differ in the bos/stdout columns (run it on the '
+                         'reference file, never on the tracked script)')
     a = ap.parse_args()
     if not os.path.exists(a.script):
         raise SystemExit('no such script: %s' % a.script)
@@ -776,8 +1013,11 @@ def main():
     sys.path.insert(0, HERE)       # g10p-uapi.py imports g10p_asm from tools/
     for name, argv in VECTORS:
         try:
-            (rec, buf, outh), _ = digest_vector(a.script, argv)
-            print('%-14s record=%s buf=%s out=%s' % (name, rec, buf, outh))
+            (rec, buf, outh, bosh, stdh), _ = digest_vector(a.script, argv)
+            print('%-14s record=%s buf=%s out=%s bos=%s stdout=%s'
+                  % (name, rec, buf, outh, bosh, stdh))
+            if a.bo_detail:
+                detail_vector(a.script, argv)
         except SystemExit as e:
             # vectors newer than the script under test (equivalence diffs
             # against an older base): report and keep going
@@ -785,6 +1025,12 @@ def main():
             if a.script == DEFAULT_SCRIPT:
                 raise
     rc = 0
+    if a.compare_base:
+        rc |= compare_check(a.script, a.compare_base)
+
+    if a.trunc_check:
+        rc |= trunc_check(a.script)
+
     if a.r64_check:
         rc |= r64_check(a.script)
     if a.taj2_check:
@@ -797,6 +1043,8 @@ def main():
         rc |= rt_apple3_check(a.script)
     if a.imgbig_check:
         rc |= imgbig_check(a.script)
+    if a.retired_check:
+        rc |= retired_check(a.script)
     return rc
 
 
