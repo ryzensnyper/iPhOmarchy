@@ -298,13 +298,13 @@ def main():
                 words += [RTX - 1, RTY - 1]    # region clip: right, bottom (tiles - 1)
             if o['vp']:
                 hdr |= 1 << 11
-                words += list(struct.unpack('<6I', struct.pack('<6f', RTW / 2, RTH / 2, RTW / 2, -RTH / 2, 0.0, 1.0)))
+                words += list(struct.unpack('<6I', struct.pack('<6f', RTW / 2, RTW / 2, RTH / 2, -RTH / 2, 0.0, 1.0)))  # translate X, scale X, translate Y, scale Y
             words += [o['wclamp'], o['outsel']] + ([0, 0, 0] if o['vary'] else []) + [o['pppctrl'], TERM0, 0]
             blk = [hdr] + words
             if apple:
                 # AGXMetalA11 encodeAndEmitRenderState order: [fragment], OUTSEL, ISP, clip+vp,
                 # wclamp+ppp_ctrl, DBSC; one PPP_STATE_UPDATE per block; terminate after the draw
-                fv = struct.unpack('<6I', struct.pack('<6f', RTW / 2, RTH / 2, RTW / 2, -RTH / 2, 0.0, 1.0))
+                fv = struct.unpack('<6I', struct.pack('<6f', RTW / 2, RTW / 2, RTH / 2, -RTH / 2, 0.0, 1.0))  # translate X, scale X, translate Y, scale Y (Asahi cmdbuf.xml Viewport)
                 blks = []
                 if a.frag_prog:
                     fe = usc + 0x2800
@@ -764,7 +764,7 @@ def main():
             s_ = DS.bit_length() - 1
             if DS == 2:
                 assert W <= (1 << 20) // 2, '--img-ds 2 needs W <= 2**19'
-            k = A.addr(16, IMG) + A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+            k = A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
             k += A.mov(5, 0xff000000) + A.wait(4)
             k += A.iadd(3, 1, 1) + A.wait(4)
             for _ in range(7):
@@ -796,7 +796,11 @@ def main():
                 k += A.addr(6, IMG) + A.wait(4)
                 k += A.store32(3, 6, 2) + A.wait(4)
             else:
-                # one 32-bit sign-extended store immediate (unproven)
+                # one 32-bit sign-extended store immediate (unproven; note the
+                # immediate is 0, so the computed index is not used yet).  The
+                # r16:r17 base is loaded only here (device review 12-06: keep
+                # the register-store path inside r0..r7 like every proven FS)
+                k += A.addr(16, IMG) + A.wait(4)
                 k += A.store32_imm(3, 16, 0, shift=s_) + A.wait(8)
             print('image-big: %dx%d at %#x (%#x B), x = sr%d, y = sr%d, idx = '
                   'y*W + x, %s%s'
@@ -1084,6 +1088,90 @@ def main():
                 w = struct.unpack_from('<8I', buf.map, off + o)
                 if any(w):
                     print('  %s+%04x %s' % (name, o, ' '.join('%08x' % x for x in w)))
+    if a.eot_store == 'flag':
+        print('EOT store word: %#x (0x33333333 = the end-of-tile shader ran)' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
+    if a.post_compute:
+        # the firmware returns the fragment job's pages to the free list at its
+        # next event: run that event while this VM (the stack) is still mapped
+        st0 = bytes(buf.map[STACK:STACK + 0x400])
+        out.map[0:4] = b'\0\0\0\0'
+        ms, err = P.run_kernel(dev, cctx, usc, code, stream, state, out,
+                               (A.mov(4, 0x22222222) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2)).hex(),
+                               32, 32)
+        v = struct.unpack_from('<I', out.map, 0)[0]
+        print('post-render compute: %s, word %#x' % ('%.1f ms' % ms if ms is not None else err, v), flush=True)
+        st1 = bytes(buf.map[STACK:STACK + 0x400])
+        ch = [o for o in range(0, 0x400, 4) if st0[o:o + 4] != st1[o:o + 4]]
+        print('free-list stack words changed: %d%s' % (len(ch), (' at ' + ' '.join('+%#x' % o for o in ch[:16])) if ch else ''), flush=True)
+        for o in sorted(set(c & ~0x1f for c in ch))[:8]:
+            print('  stack+%03x %s' % (o, ' '.join('%08x' % x for x in struct.unpack_from('<8I', st1, o))))
+        if v != 0x22222222:
+            res = 1
+        for i, sr in enumerate(SRS):
+            w = struct.unpack_from('<1024I', buf.map, 0xc0000 + i * 0x1000)
+            idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+            print('sr%d: %d words: %s' % (sr, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:24])), flush=True)
+        for kk, (hi, di) in enumerate(PAIRS):
+            for nm, off in (('A', 0), ('B', 0x1000)):
+                w = struct.unpack_from('<1024I', buf.map, 0xd0000 + kk * 0x2000 + off)
+                idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('pair %d:%d %s: %d words: %s' % (hi, di, nm, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:16])), flush=True)
+        if a.vs0 == 3:
+            w = struct.unpack_from('<64I', buf.map, 0xd8000)
+            print('VS threads (sr80 stored): %s' % ' '.join(str(j) for j, x in enumerate(w) if x != 0xdeadbeef), flush=True)
+        if a.frag_prog == 3:
+            for i, sr in enumerate(FSR):
+                w = struct.unpack_from('<1024I', img.map, i * 0x10000)
+                hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('FS sr%d: %d px; %s' % (sr, len(hit), ' '.join('%d:%#x' % h for h in hit[:6] + hit[len(hit) // 2:len(hit) // 2 + 3] + hit[-3:])), flush=True)
+        if a.frag_prog in (4, 5):
+            npix = img_w * img_h
+            w = struct.unpack_from('<%dI' % npix, img.map, 0)
+            hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+            print('image: %d pixels written; first %s last %s' % (len(hit), ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]), ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
+            if a.img_out:
+                open(a.img_out, 'wb').write(bytes(img.map[:npix * 4]))
+        if a.frag_prog == 2:
+            for nm, off in (('FS A[sr0] = sr1+0x20', 0xf4000), ('FS B[sr1] = sr0+0x20', 0xf8000), ('FS lin_id', 0xfc000)):
+                w = struct.unpack_from('<1024I', buf.map, off)
+                hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('%s: %d hits %s' % (nm, len(hit), ' '.join('%d:%#x' % h for h in hit[:24])), flush=True)
+        if a.vs0 == 2:
+            for nm, off in (('VS A[sr80] = sr0+0x20', 0xd8000), ('VS B[sr0] = sr80+0x20', 0xdc000)):
+                w = struct.unpack_from('<4096I', buf.map, off)
+                idx = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+                print('%s: %d words: %s' % (nm, len(idx), ' '.join('%d:%#x' % (j, w[j]) for j in idx[:24])), flush=True)
+        if a.count:
+            print('invocations: end of tile %d, background %d' % (struct.unpack_from('<I', buf.map, 0xf0100)[0], struct.unpack_from('<I', buf.map, 0xf0200)[0]), flush=True)
+        if a.bg_store:
+            print('background store word after the post-render job: %#x' % struct.unpack_from('<I', buf.map, 0xf0010)[0], flush=True)
+        if a.eot_sr:
+            for name, off in (('A[sr0] = sr1+0x20', 0xe0000), ('B[sr1] = sr0+0x20', 0xe8000), ('bg C[sr0]', 0xe4000), ('bg D[sr1]', 0xec000)):
+                w = struct.unpack_from('<4096I', buf.map, off)
+                idx = [i for i, x in enumerate(w) if x != 0xdeadbeef]
+                vals = sorted(set(w[i] for i in idx))
+                print('%s: %d words written, index %s..%s, %d distinct values: %s' % (
+                    name, len(idx), idx[0] if idx else '-', idx[-1] if idx else '-', len(vals),
+                    ' '.join('%#x' % v for v in vals[:12])), flush=True)
+                print('   first: %s' % ' '.join('%d:%#x' % (i, w[i]) for i in idx[:40]), flush=True)
+        if a.eot_store and a.eot_store != 'flag':
+            w = struct.unpack_from('<%dI' % (EW * EW), img.map, 0)
+            hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
+            print('EOT image: %d pixels written; first %s last %s' % (len(hit),
+                  ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]),
+                  ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
+            if a.img_out:
+                open(a.img_out, 'wb').write(bytes(img.map[:EW * EW * 4]))
+        if a.eot_pbe is not None and a.eot_pbe != 3:
+            w = struct.unpack_from('<8I', buf.map, 0xe0000)
+            print('EOT probe %d: buf+0xe0000 %s' % (a.eot_pbe, ' '.join('%08x' % x for x in w)), flush=True)
+            if img is not None:
+                wi = struct.unpack_from('<%dI' % (len(img.map) // 4), img.map, 0)
+                hit = [j for j, x in enumerate(wi) if x != 0xdeadbeef]
+                print('EOT probe %d: image BO words written %d; first %s' % (a.eot_pbe, len(hit),
+                      ' '.join('%d:%#x' % (j, wi[j]) for j in hit[:4])), flush=True)
+        if a.eot_store == 'flag':
+            print('EOT store word after the post-render job (cache flushed): %#x' % struct.unpack_from('<I', buf.map, 0xf0000)[0], flush=True)
     if a.eot_pbe == 3:
         print('EOT probe 3: colour word at buf+0x300 = %#x' % struct.unpack_from('<I', buf.map, 0x300)[0],
               flush=True)

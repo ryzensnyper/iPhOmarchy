@@ -3316,3 +3316,44 @@ draw60 at 1080×1920 had **non-zero pages `0x70000..0x73000`** in its dump **[de
 `device/g10p-ta.py`: `--img-big` rebuilt (§1: register store at DS 1 with W·H ≤ 65 536, `--img-imm` for the 32-bit immediate, `--img-ds 2` for the (2x, 2y) housing), `--pbe-desc` back to PPP block word 4 (+0x10..+0x1c = descriptor words 1–4), `--eot-pbe SHAPE` 0–3 (§2). `tools/g10p_asm.py`: `store32_imm` (XML memindex case 1, used), `add32`/`xor_load` (B1 forms, unused). `tools/g10p_ta_dryrun.py`: the `tenth-*` vectors.
 
 **Equivalence vs `3cd3e82`** (the base handover #10 names): 45 shared vectors, **39 have identical record and 1 MiB-buffer hashes**; the 6 that differ are the deliberate rebuilds `pbe-desc`, `pbe-tib`, `tib-desc`, `tenth-eot-colour`, `tenth-eot-probe1`, `tenth-eot-probe3` (declared in NEXT-TESTS). Every other command (`baseline`, `apple-frag2`, `bare-stream`, the r32/r64/f32/f64/s3d overrides, `split`, the `rt-apple*` family, `ninth-*`, `img-big-*`) produces the same record and buffer as before. The checks (`--r64-check --taj2-check --s3d-check --rt-apple2-check --rt-apple3-check --imgbig-check`), `py_compile` and `g10p_isa/run-tests.sh` pass.
+
+## Review of the tenth offline round + draw61–63 (device, 2026-12-06)
+
+**Script defects in `c624c97`, found and fixed by the device session**
+(the round's working copy had been damaged and partly rebuilt):
+
+1. **`main()` was truncated after `--dump`.** The post-render compute
+   (PM page return), the free-list check and all readback were gone:
+   `image: N`, the FS/VS hit lists, `--count`, `--img-out`, the EOT store
+   word. `--post-compute` was accepted but did nothing. The dry-run proof
+   missed this: the harness hashes only the record, the 1 MiB main BO and
+   `--img-out` bytes, not the out BO or the shader code BO. Restored from
+   `3cd3e82`. The old `--eot-pbe` readback was replaced by one for the new
+   probe targets (buf+0xe0000 and image BO word count).
+2. **Non-square viewport.** `--rt-apple3` wrote (W/2, H/2, W/2, −H/2); the
+   layout is translate X, scale X, translate Y, scale Y (Asahi
+   cmdbuf.xml Viewport), so it is now (W/2, W/2, H/2, −H/2). Square
+   targets are byte-identical. draw60's full-screen run had the wrong
+   viewport (it still hit every column).
+3. `--img-big` (DS 1, register path) loaded an unused r16:r17 base. Moved
+   it to the immediate path, so the proven path stays in r0..r7.
+
+**Not run, and why:**
+- **T3** (`--pbe-desc` + `--eot-pbe 3`): shape 3 replaces fragment block
+  word 2 (the FS program) with the EOT kernel and writes word 4 =
+  0x2002. Word 4 ≠ 0 is a known −110 (draw59).
+- **T4a `--img-imm`:** `store32_imm(3, 16, 0)` — the immediate is 0, so
+  the computed index is never used.
+- **T4b `--img-ds 2`:** builds idx = y << 21, which is no valid offset.
+- The `--eot-pbe` shapes launch with chunk field `| 4` (not the proven
+  `chunks << 4` = 0x20) while using r10..r22. Untested allocation; left
+  for the offline round.
+- The handback's reading of draw57 says "the base pair's high word 0".
+  It was the **low** word: fault VA = 8 << 32 | offset.
+
+| # | test | result |
+|---|---|---|
+| draw61 | T1 `--rt-apple3 128,128 --img 128,80,81` (restored readback) | 5202 px, post-render compute OK |
+| draw62a | T2 `--rt-apple3 256,128 --img-big 256,128,80,81` (old viewport) | 1300 px in tiles (3..4, 2..3): the triangle centred at (128, 128) with scale 64 — the viewport bug |
+| draw62b | T2 with the viewport fixed | **10 506 px** (area ≈ 10 486) — **non-square targets work** |
+| draw63 | T5 1080×1920 full-screen triangle, viewport fixed, `--frag-prog 2 --dump` | completes; FS hits **all 34 columns (sr0) and all 60 rows (sr1)**; region headers end at **0x3C00 B** (= 16 · 5 · 12 · 16, as predicted); post-render compute OK; free list used |

@@ -1,3 +1,9 @@
+**STATUS 2026-12-06 (device review of round 10, draw61–63): fixed the
+script's truncated readback/post-compute and the non-square viewport.
+256×128 = 10 506 px. 1080×1920 hits all 34×60 tiles; region headers
+0x3C00 B. T3/T4 not run (word-4 timeout; the immediate index is unused).
+See the KB "Review of the tenth offline round + draw61–63".**
+
 **STATUS 2026-12-06 (tenth offline round, no device access): the KB has a
 new section "Full-screen image and the EOT path (offline, 2026-12-06,
 tenth session)" (KB 10). Handback 9: `--rt-apple3` is right (128 → 5202
