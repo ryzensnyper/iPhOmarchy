@@ -1266,3 +1266,209 @@ vertex heap stays zero), the TA job-record fields that are not registers
 (flags that could disable rasterisation or binning), and a way to read
 where the primitives die (counters). See the offline handover of the same
 date.
+
+## StartTA command, every field (offline, 2026-12-05)
+
+The register side is proven (draw12); what we have never matched is the rest
+of the firmware StartTA command (opcode 0x22, the 0x60-byte entry our kernel
+writes at useq +0x00) and the two command-buffer blocks it points at
+(cmd+0x474, cmd+0x56c), which our kernel leaves zero. This section decodes
+every word of that entry, both blocks, and every RGX write the handler makes
+outside the R32/R64 arrays.
+
+Labels: **proven** = both sides read from Apple's code with addresses;
+**static** = address/derivation only; **hypothesis** = inference;
+**unknown** = not recoverable offline.
+
+Sources (addresses only, no Apple bytes):
+- firmware: `fw.dis` — the opcode dispatcher at `0xda40` (opcode = command
+  word & 0x3f; table at `0xda62`, 44 entries), the StartTA handler at
+  `0xe10e`, the block handler at `0x10db8`, FinalizeTA at `0xe468`, the
+  generic event-wait at `0xdaba` (opcode 1), the scheduler wait at `0xdfb4`
+  (opcode 0x1f).
+- kext: `g10p_exec.asm` — the geometry submit at `0x443c8..0x446f4` (writes
+  the useq entries; reached through a vtable, not a direct call), the
+  register-array fill at `0x44704`, the command-object constructor at
+  `~0x5dfe0..0x5e350`, the TA-object reset at `0x3f4c0`.
+- rodata: `0xfffffffffe9f0320` = {0x3b4, 0x30, 0x474, 0x56c} — the four
+  command offsets the useq entries point at.
+
+### (a) The 0x60-byte StartTA entry (useq +0x00..+0x5f)
+
+One row per 32-bit word. "Apple's value" is for a plain one-triangle draw
+into a 64×64 1-sample target. `TA` = the kext TA object (our debugfs record
+has no counterpart for most of these), `cmd` = the firmware command page.
+
+| off | kext writes (kext addr) | firmware does (fw addr) | Apple plain draw | ours | verdict |
+|---|---|---|---|---|---|
+| +0x00 | `0x22` (0x44560) | dispatch on word & 0x3f (0xda52, table 0xda62) | 0x22 | 0x22 | same |
+| +0x04 | `cmd+0x3b4` (0x44568; rodata 0x…0320[0]) | R32[0..7] → RGX (e112, e1a6..e228) | cmd+0x3b4 | cmd+0x3b4 | same (proven) |
+| +0x08 | `cmd+0x30` (0x44568; rodata 0x…0320[1]) | R64[0..10] + units → RGX (e11e, e1c0..e2f6) | cmd+0x30 | cmd+0x30 | same (proven) |
+| +0x0c | submit arg 4 (0x4456c) | saved (e160), then `*(u32*)word` → unit-state record +0x10 (e402..e404) | free list | free list | same value, source unproven (A10 w3 was the free list) |
+| +0x10 | alloc(`TA+0xdb8`) (0x44454) | PM slot: +0xb8 skip check (e15c), +0xa0..+0xb4 → RGX 0x14440/0x14600/0x145f8 (e32a..e372), +0xc0 = 0 (e3d8) | PM slot | PM slot | same (proven by the RGX offsets) |
+| +0x14 | alloc(`[ctx+0x10]+0x440` …) + 4 (0x44420, 0x444ec) | 20-byte record at `base + unit*20` (e140, e3ec..e404) | unit state + 4 | unit state + 4 | same |
+| +0x18 | alloc(`ctx+0x90`) (0x44438) | record +0xc = channel (e3ee, e3fc) | channel | channel | same |
+| +0x1c | `cmd+0xc` = `[x20+0xdf4]` (0x44574; ctor 0x5e1fc) | RGX 0x10208 = `(word << 8) \| (useq[+0x24] & 0x3f)` (e188..e194) | `[x20+0xdf4]`, unknown | 0 | **differs — candidate** |
+| +0x20 | vtable `[TA+0x58]`+0x118 (0x44500) | not read by the 0x22 handler | unknown | 0 | unknown (inert?) |
+| +0x24 | `[[TA+0x248]+4]` (0x44504) | `& 0x3f` → RGX 0x10208 low 6 bits (e17a, e18a) | unknown | 0 | **differs — candidate** |
+| +0x28 | `TA+0xda8` (0x4450c) | arg to helper `0x177b4` with r0 = 1 (e198..e19c) | unknown | 0 | unknown |
+| +0x2c | `byte[TA+0xcd0]` (0x44510) | if nonzero → early-out: PM slot +0xb8 = 1, r11 = 1, jump to the record write (e168..e16c, 0x1014e) | unknown (ctor leaves it 0) | 0 | same if 0 (skip flag) |
+| +0x30 | `TA+0xdf0` (0x44514) | not read by the 0x22 handler | unknown | 0 | unknown (inert?) |
+| +0x34 | `cmd[+0x558]` (0x44518) | not read by the 0x22 handler | `cmd[+0x558]` | 0 | same (both 0) |
+| +0x38 | `([TA+0xe50] != 0)` (0x44544) | not read by the 0x22 handler | unknown | 0 | unknown (inert?) |
+| +0x3c | `cmd+0x474` (0x44590; rodata 0x…0328[0]) | `*(u32*)ptr`; if != 0 → block path (e12c, e2f8..e300) | cmd+0x474 | cmd+0x474 | same |
+| +0x40 | `cmd+0x56c` (0x44590; rodata 0x…0328[1]) | **never read** by the 0x22 handler | cmd+0x56c | cmd+0x56c | same, and likely inert |
+| +0x44 | `byte[TA+0xcd3]` (0x44528) | not read by the 0x22 handler | unknown | 0 | unknown (inert?) |
+| +0x48 | `(byte[TA+0x850] == 2)` (0x4452c) | not read by the 0x22 handler | 1 for a 1-sample target | 0 | **differs** (inert for StartTA) |
+| +0x4c | `cmd[+0x560]` (0x44598) | not read by 0x22; reaches FinalizeTA (+0x24) | `cmd[+0x560]` | 0 | differs (unknown) |
+| +0x50 | `cmd[+0x4]` u64 (0x4459c) | compared with `*(u64*)useq[+0x58]`; if seq ≥ cancel → useq[+0x2c] = 1 (e146..e15a) | seq | seq | same (proven) |
+| +0x54 | (high half of the u64) | (same compare) | seq hi | seq hi | same |
+| +0x58 | alloc5 result + 0x6c (0x4453c) | `*(u64*)ptr` = the cancel threshold (e146, e14c..e14e) | ctx+0x6c | ctx+0x6c (CTX_CANCEL) | same (proven; our CTX_CANCEL is 0x6c) |
+| +0x5c | `byte[TA+0xcd9]` (0x44540) | not read by the 0x22 handler | unknown | 0 | unknown (inert?) |
+
+The five words the handler never reads (+0x20, +0x30, +0x38, +0x44, +0x5c)
+are carried into the wait/FinalizeTA entries or dropped; the kext fills them
+from TA-object fields we have not traced. They cannot gate the TA through
+the 0x22 handler itself.
+
+### (b) The two blocks at cmd+0x474 and cmd+0x56c
+
+**cmd+0x474 (StartTA +0x3c).** The handler branches only on its first word
+(fw e2f8): non-zero → `0x101c6`, which calls `0x10db8(block, PM slot,
+useq[+0x18], useq[+0x4c])`. Apple's command constructor writes **0** there
+(kext 0x5e32c `str wzr, [x21, #0x474]`), so **Apple's plain geometry command
+takes the same fall-through path we do** — the block path is real but
+dormant for this draw. The constructor fills the rest of the region as:
++0x478 = `[x20+0xbb8]`, +0x488..+0x497 = `[x20+0xbc8]` (16 B), +0x498 =
+`[x20+0xc48]`, +0x4a0..+0x4b0 = 0, +0x520 = `byte[x20+0x768]`, +0x564 =
+`[x20+0xdf0]`, +0x568 = `(byte[x20+0x850] == 2)` (kext 0x5e2f0..0x5e334).
+
+If the block path ever runs (fw 0x10db8), the firmware masks RGX 0x10150
+`&= 0xfefefffe` and 0x10154 `&= ~0x100`, calls `0x15fa4(PM slot)`, rewrites
+the PM registers, sets RGX 0x145e8 |= 1 and polls RGX 0x5d574, then copies
+the block into RGX:
+
+| block off | RGX | note |
+|---|---|---|
+| +0x24 (& ~3) | 0x14c20 | overwrites the R64[10] slot |
+| +0x28 | 0x14c24 | |
+| +0x2c | 0x14c38 | |
+| +0x30 | 0x14c3c | |
+| +0x34 | 0x14c30 | overwrites the R64[9] slot |
+| +0x38 | 0x14c34 | |
+| +0x44 | 0x17420 | |
+| +0x48 | 0x17424 | |
+| +0x4c | 0x17428 | |
+| +0x50 | 0x1742c | |
+| +0x64 | 0x174a0 | |
+| +0x68 | 0x174a4 | |
+| +0x6c | 0x174a8 | |
+| +0x70 | 0x174ac | |
+| +0x84 | 0x17520 | |
+| +0x88 | 0x17524 | |
+
+and may call `0x12050(0x12, useq[+0x4c], 1, channel)` (fw 0x10ec8..0x10ed8)
+— an event/trace submit gated on the byte at `0x00032110`. The block is at
+least 0x8c bytes (cmd+0x474..cmd+0x500).
+
+**cmd+0x56c (StartTA +0x40).** Filled by a vtable call (kext 0x5e27c:
+`x1 = cmd+0x56c`, method `[dev]+0x168`, args `(dev, cmd+0x56c, x20,
+sp+0x18)`); its contents are not resolved offline. **No firmware read of it
+exists in the StartTA handler** (no `[r4,#0x40]`-relative load in
+e10e..e466) or in FinalizeTA, so for the geometry path it is dead weight as
+far as the disassembly shows. The `VertexProgramVariantESLState+0x56c` of
+the earlier sections is a different object at the same offset; the
+constructor's call receives the *command's* +0x56c, and no copy from the ESL
+state into it was found.
+
+### (c) The RGX writes during StartTA outside the R32/R64 arrays
+
+1. **RGX 0x10208 = `(useq[+0x1c] << 8) | (useq[+0x24] & 0x3f)`** (fw
+   e188..e194). We send 0x1c = 0 and 0x24 = 0, so we write 0. Apple sends
+   `[cmd+0xc]` (= `[x20+0xdf4]`, a draw-derived value) and
+   `[[TA+0x248]+4] & 0x3f`. This register sits in the same 0x101xx block as
+   the PPP registers (0x10120..0x10130) — the strongest candidate on this
+   page.
+2. RGX 0x10150 `&= 0xfefefffe`, RGX 0x10154 `&= ~0x100` (fw e304..e322, and
+   again in 0x10db8). A constant mask op, value-independent.
+3. PM-slot loads (fw e32a..e372): RGX 0x14440 = slot[+0xa0] & ~0xf
+   (+0x14444 = slot[+0xa4]), RGX 0x14600 = slot[+0xa8] & ~0xf (+0x14604 =
+   slot[+0xac]), RGX 0x145f8 = slot[+0xb0] & ~0xf (+0x145fc = slot[+0xb4]);
+   then kicks RGX 0x14470 = 1, 0x14430 = 1, 0x145e0 = 1 (each followed by a
+   poll of RGX 0x5d574 bit 31) and 0x14cc8 = 1; PM slot +0xc0 = 0. The
+   0x145f8 pair is the vertex-heap table pointer (our PM slot +0xb0): the
+   StartTA writes the *pointer* to the register and the TA reads the table
+   through it. Nothing in the StartTA path writes the table's contents, and
+   no rasteriser-discard / TE-disable / PPP-bypass / VCE-base-or-size write
+   exists anywhere in e10e..e466 — the only PM outputs the handler names are
+   the three slot pointers above.
+4. **The per-unit state record** (fw e3e8..e404), one 20-byte record at
+   `useq[+0x14] + unit*20` for the unit the scheduler picked
+   (`sp+0xbc`, computed in the dispatcher at 0xd8c0..0xd980):
+   +0x0 = 0, +0x4 = 1, +0xc = useq[+0x18] (channel), +0x10 =
+   **`*(u32*)useq[+0x0c]`** — the first word of the object the entry's +0x0c
+   points at. Our free list +0x0 is never written, so we hand the TA 0 here;
+   Apple's value is whatever its PM code keeps at free-list +0x0 (unknown
+   offline; the word is also the one fw 0x3422 compares with list+0x60 at
+   the next event, which our kernel already games).
+5. In the block path only: the 16 block registers of (b) plus RGX
+   0x145e8 |= 1 + poll. Not reached for a plain draw on either side.
+6. **The wait entry is different.** Apple appends a 0x10-byte wait after the
+   StartTA entry: `{0x1f or 0x8000001f, [TA+0x76c], [cmd+0x560], alloc4}`
+   (kext 0x445f4/0x44618; opcode 0x1f with bit 31 as a mode flag), whose
+   handler at fw 0xdfb4 does scheduler work (it re-reads useq+0x04/0x08/0x0c
+   and the unit masks). Our kernel appends a single `0x801`, whose handler
+   at fw 0xdaba is the generic event wait: it spins until
+   `RGX 0x8e294 & (word >> 6)` is non-zero (for 0x801 that is bit 0x20) and
+   then clears the bits. Different opcode, different handler; our jobs do
+   complete, so the wait is not hanging — but it is a real difference in the
+   command stream.
+
+### (d) Other TA command fields the firmware reads
+
+FinalizeTA (fw 0xe468) reads its own entry at +0x04 (PM slot),
++0x08 (free list), +0x0c (unit state), +0x10 (channel), +0x18 (flag),
++0x1c, +0x24, +0x28 (u64), and updates the per-unit records with them.
+Apple's entry (kext 0x44660..0x446c0): +0x14 = `cmd[+0xc]`, +0x18 = 0/1,
++0x1c = low 32 of the u64 at `cmd+0x54c`, +0x20 = `byte[TA+0xcd3]`,
++0x24 = `cmd[+0x560]`, +0x28 = the u64 at `cmd+0x54c`, +0x30 = a computed
+end pointer. Ours: +0x14 = 0, +0x1c = `cmd+0x474` (a pointer where Apple
+puts a stamp value), +0x24 = 0, +0x28 = only `st1` (32-bit of the u64),
++0x2c = seq, +0x30 = the end pointer. The job completes either way, so
+these are not the blocker, but they are not Apple-exact.
+
+The command page itself: everything the dispatcher/scheduler reads
+(+0x000 type, +0x004 seq, +0x014 ctx, +0x020/+0x024 free list/PM slot,
++0x030..+0x087 R64+units, +0x3b4..+0x3d3 R32, +0x464/+0x468 useq, +0x548/
++0x54c stamps, +0x550 token, +0x554 slot byte) we already set; `cmd+0x0c`
+we leave 0 and the kext sets it from `[x20+0xdf4]` — it reaches RGX 0x10208
+through useq+0x1c (candidate 1 above).
+
+### (e) Ranked conclusion — what can still gate primitive insertion
+
+1. **RGX 0x10208** via useq+0x1c/+0x24 (static: fw e188..e194; kext
+   0x44574/0x44578). The only StartTA-driven register where we knowingly
+   write 0 and Apple writes draw-derived values; it neighbours the PPP
+   block. Test: sweep useq+0x24 (low 6 bits) and useq+0x1c (high byte).
+2. **The per-unit record's +0x10 = `*(u32*)free-list`** (static: fw
+   e402..e404). Ours is 0 because our free list +0x0 is never written;
+   Apple's is unknown. Test: repoint useq+0x0c at a tagged word inside the
+   cmd page and see whether the TA behaves differently.
+3. **useq+0x48** — Apple sets it to 1 for a 1-sample target (static: kext
+   0x4452c; `byte[TA+0x850] == 2`). Not read by the 0x22 handler, so it
+   should be inert — a cheap control test.
+4. **The wait opcode** (static: kext 0x445f4/0x44618; fw 0xdfb4 vs 0xdaba).
+   A correctness difference, not a plausible binning blocker; test last of
+   the cheap ones.
+5. **The cmd+0x474 block path** — Apple zeroes its first word too, so it is
+   not the blocker for a plain draw (proven: kext 0x5e32c). Only worth a
+   liveness probe.
+6. **cmd+0x56c** — no firmware read exists; not a blocker (proven negative:
+   fw e10e..e466).
+
+Not on the list, because the handler never reads them: useq+0x20, +0x30,
++0x38, +0x44, +0x5c (inert for StartTA), and the A10-only registers already
+ruled out in the differential section. If the sweep of 1–2 leaves the
+region headers empty, the remaining suspects are outside the StartTA
+command entirely: the vertex-output store address (the A11 equivalent of
+PDS_VS_DATA/DOUTU) and the VCE/vertex-heap table contents.

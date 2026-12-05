@@ -126,6 +126,10 @@ def main():
     ap.add_argument('--split-cnt', type=lambda x: int(x, 0), default=0xaa, help='draw split count (Apple: point 0x200, line 0x100, tri 0xaa)')
     ap.add_argument('--r32', default='', help='TA regs32 overrides i=v,... (0 TE_PSG, 1 0x10130, 2 PPP_CTRL, 3 PPP_SCREEN, 4 TE_SCREEN, 5/6 TE_MTILE1/2, 7 0x14c80)')
     ap.add_argument('--r64', default='', help='TA regs64 overrides i=v,... (0 0x10140, 1 0x14820, 2 region, 3 tail, 4 0x10148, 5 0x10138, 6/7 0x10110/18, 8 0x14c38, 9 0x14c30, 10 0x14c20)')
+    ap.add_argument('--sta', default='',
+                    help='StartTA/useq overrides off=v,... (32-bit; useq page 0x000..0xff8: StartTA entry +0x00..+0x5c, wait +0x60, FinalizeTA +0x64); e.g. --sta 0x1c=1,0x24=0x3f')
+    ap.add_argument('--cmd', default='',
+                    help='TA command overrides off=v,... (32-bit; cmd page 0x000..0xffc: +0x474 block the fw StartTA handler branches on); e.g. --cmd 0x474=1,0x4c0=0x5a5a0000')
     ap.add_argument('--unit-size', type=lambda x: int(x, 0), default=UNIT_SIZE, help='TA per-unit entry size field (<<1) (default %#x)' % UNIT_SIZE)
     ap.add_argument('--unit-stride', type=lambda x: int(x, 0), default=UNIT_STRIDE, help='TA per-unit buffer stride (default %#x)' % UNIT_STRIDE)
     ap.add_argument('--frag-prog', type=int, default=0, help='with --ppp apple: fragment block {0xc0, 2, ESL|4*chunks, ESL hi, 0}; 1 = stop-only ESL (code+0x2800), 2 = ESL launching a store probe (A[sr0]=sr1+0x20 at buf+0xf4000, B[sr1]=sr0+0x20 at +0xf8000, lin_id at +0xfc000)')
@@ -263,6 +267,26 @@ def main():
         regs64[int(i_, 0)] = int(v_, 0)
     if a.r64:
         print('regs64: %s' % ' '.join('%#x' % w for w in regs64), flush=True)
+    # TAJ2 tail: (offset, value) pairs the kernel applies to the geometry
+    # command's useq page (--sta) and cmd page (--cmd) after its normal fill.
+    # Wire format (kb/A11-GPU-G10P-RENDER.md "StartTA command, every field"):
+    # magic "TAJ2", the 448-byte TAJ1 body, u32 count, u32 reserved, then
+    # count * { u64 offset, u64 value } with offset bit 63 = useq page,
+    # bit 62 = 64-bit write, bits 0..15 = byte offset into the page.
+    ovs = []
+    for kv in (x for x in a.sta.split(',') if '=' in x):
+        off, v_ = kv.split('=')
+        off, v_ = int(off, 0), int(v_, 0)
+        assert 0 <= off <= 0xff8, 'useq offset out of range: %#x' % off
+        ovs.append((off | 1 << 63, v_ & 0xffffffff))
+    for kv in (x for x in a.cmd.split(',') if '=' in x):
+        off, v_ = kv.split('=')
+        off, v_ = int(off, 0), int(v_, 0)
+        assert 0 <= off <= 0xffc, 'cmd offset out of range: %#x' % off
+        ovs.append((off, v_ & 0xffffffff))
+    if ovs:
+        print('taj2: %s' % ' '.join('%s@%#x=%#x' % ('useq' if o & 1 << 63 else 'cmd',
+                                                    o & 0xffff, v) for o, v in ovs), flush=True)
     units = [0, 0, 0] if a.zero_units else \
         [(base + UNITS + i * a.unit_stride) | a.unit_size << 1 | 1 for i in range(3)]
     f32, f64 = [0] * 15, [0] * 19
@@ -510,11 +534,16 @@ def main():
         assert a.pb_fill & 0xffff == 0
         flags |= 64 | 256 | a.pb_fill
     flags |= {0: 0, 1: 16, 2: 32}[a.pm_copy]
-    rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154, flags, *regs32, *regs64, *units,
+    rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154 if not ovs else 0x324a4154,
+                      flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,
                       base + STACK if pages else 0, pages, 0, base + FL38, base + FL58,
                       *f32, 0, *f64, *funits)
     assert len(rec) == 448
+    if ovs:
+        rec += struct.pack('<II', len(ovs), 0)
+        for o, v in ovs:
+            rec += struct.pack('<QQ', o, v)
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
     fd = os.open(f, os.O_WRONLY)
     try:

@@ -5,16 +5,18 @@ Loads g10p-ta.py, replaces the uAPI/debugfs layer with in-memory fakes, runs
 main() for a fixed list of option vectors and prints a deterministic digest
 of the TAJ1 record(s) it would write and of the 1 MiB buffer object. Use it
 to prove that a change to g10p-ta.py leaves every existing option
-byte-identical:
+byte-identical (against commit 42835b2, the base of the StartTA round):
 
     python3 -I tools/g10p_ta_dryrun.py > /tmp/opencode/ta-new.txt
-    git show HEAD:GPU-WIP/device/g10p-ta.py > /tmp/opencode/ta-old.py
+    git show 42835b2:GPU-WIP/device/g10p-ta.py > /tmp/opencode/ta-old.py
     python3 -I tools/g10p_ta_dryrun.py --script /tmp/opencode/ta-old.py \\
         > /tmp/opencode/ta-old.txt
     diff -u /tmp/opencode/ta-old.txt /tmp/opencode/ta-new.txt
 
---r64-check additionally exercises the new register override and checks the
-regs64 words in the record.
+--r64-check additionally exercises the register override and checks the
+regs64 words in the record. --taj2-check exercises --sta/--cmd: the 448-byte
+body must stay byte-identical to the same run without them, the magic must
+switch to "TAJ2", and the tail must contain exactly the requested pairs.
 
 The harness never opens a device: Dev/BO/heaps/run_kernel/debugfs_file/
 parameter_buffer and os.open/os.write are all replaced before main() runs.
@@ -52,6 +54,13 @@ VECTORS = [
         '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
         '--split', '']),
     ('zero-units', ['--zero-units', '--draw', '3', '--ppp', 'apple']),
+    # TAJ2 vectors: --sta/--cmd (added after 42835b2)
+    ('sta-override', [
+        '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+        '--sta', '0x1c=1,0x24=0x3f']),
+    ('cmd-override', [
+        '--frag-regs', '--geom', '--draw', '3', '--ppp', 'apple',
+        '--cmd', '0x474=1,0x4c0=0x5a5a0000']),
 ]
 
 
@@ -195,12 +204,74 @@ def r64_check(script):
     return 0 if ok else 1
 
 
+def taj2_check(script):
+    """Check that --sta/--cmd change only the intended bytes of the record."""
+    ok = True
+    base = ['--geom', '--draw', '3', '--ppp', 'apple']
+
+    def record(argv):
+        _, _, rec = digest_vector(script, argv)
+        return rec
+
+    r0 = record(base)
+    if len(r0) != 448 or struct.unpack_from('<I', r0, 0)[0] != 0x314a4154:
+        print('FAIL: baseline record is not a 448-byte TAJ1')
+        ok = False
+
+    # --sta: the 448-byte body must be identical, magic TAJ2, tail = pairs
+    sta = [(0x1c | 1 << 63, 1), (0x24 | 1 << 63, 0x3f)]
+    r1 = record(base + ['--sta', '0x1c=1,0x24=0x3f'])
+    if len(r1) != 448 + 8 + 2 * 16:
+        print('FAIL: --sta record length %d, expected %d' % (len(r1), 448 + 8 + 2 * 16))
+        ok = False
+    elif struct.unpack_from('<I', r1, 0)[0] != 0x324a4154:
+        print('FAIL: --sta did not set the TAJ2 magic')
+        ok = False
+    elif r1[4:448] != r0[4:448]:
+        print('FAIL: --sta changed the 448-byte TAJ1 body')
+        ok = False
+    else:
+        n, res = struct.unpack_from('<II', r1, 448)
+        tail = struct.unpack_from('<%dQ' % (2 * n), r1, 456)
+        if (n, res) != (2, 0) or list(tail) != [w for p in sta for w in p]:
+            print('FAIL: --sta tail is %r, expected %r' % (tail, sta))
+            ok = False
+
+    # --cmd: same, into the cmd page
+    cmd = [(0x474, 1), (0x4c0, 0x5a5a0000)]
+    r2 = record(base + ['--cmd', '0x474=1,0x4c0=0x5a5a0000'])
+    if len(r2) != 448 + 8 + 2 * 16:
+        print('FAIL: --cmd record length %d, expected %d' % (len(r2), 448 + 8 + 2 * 16))
+        ok = False
+    elif r2[4:448] != r0[4:448]:
+        print('FAIL: --cmd changed the 448-byte TAJ1 body')
+        ok = False
+    else:
+        n, res = struct.unpack_from('<II', r2, 448)
+        tail = struct.unpack_from('<%dQ' % (2 * n), r2, 456)
+        if (n, res) != (2, 0) or list(tail) != [w for p in cmd for w in p]:
+            print('FAIL: --cmd tail is %r, expected %r' % (tail, cmd))
+            ok = False
+
+    # both at once: two pairs, body still untouched (bar the magic byte)
+    r3 = record(base + ['--sta', '0x2c=1', '--cmd', '0x474=1'])
+    if len(r3) != 448 + 8 + 2 * 16 or r3[4:448] != r0[4:448]:
+        print('FAIL: --sta+--cmd record wrong')
+        ok = False
+
+    print('taj2-check: %s (body identical in all three, tails as requested)'
+          % ('ok' if ok else 'FAILED'))
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--script', default=DEFAULT_SCRIPT,
                     help='g10p-ta.py to load (default: %s)' % DEFAULT_SCRIPT)
     ap.add_argument('--r64-check', action='store_true',
                     help='also check the --r64 and --unit-size overrides')
+    ap.add_argument('--taj2-check', action='store_true',
+                    help='also check the --sta/--cmd (TAJ2) overrides')
     a = ap.parse_args()
     if not os.path.exists(a.script):
         raise SystemExit('no such script: %s' % a.script)
@@ -209,9 +280,12 @@ def main():
     for name, argv in VECTORS:
         rec, buf, _ = digest_vector(a.script, argv)
         print('%-14s record=%s buf=%s' % (name, rec, buf))
+    rc = 0
     if a.r64_check:
-        return r64_check(a.script)
-    return 0
+        rc |= r64_check(a.script)
+    if a.taj2_check:
+        rc |= taj2_check(a.script)
+    return rc
 
 
 if __name__ == '__main__':
