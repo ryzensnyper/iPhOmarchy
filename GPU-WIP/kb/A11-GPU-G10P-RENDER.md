@@ -2843,3 +2843,34 @@ corrected formula: m = 4 up to 512 px). Per-tile pixel counts come from
    a value the firmware's Start3D (`0xe756`) derives from the command,
    the PM slot or the ISP state page, or a TA-side register it copies,
    that still holds its 64×64 meaning (2×2 tiles).
+
+## LARGER RENDER TARGETS WORK (2026-12-06, draw53–55): the PPP terminate clip
+
+**The 64×64 limit was the PPP terminate state.** It's the last PPP block
+before STREAM_TERMINATE: `{0x02000000, TERMINATE0, 0}`. Since the first
+A10-derived stream it had been hard-coded to TERMINATE0 = `0x00040001` =
+(last tile column 1) << 18 | (last tile row 1), i.e. 2×2 tiles. The ISP
+processes only tiles inside this clip. The region clip in the clip+viewport
+block (0xc00) is a different word and was already scaled by `--rt`. The
+A10 notes had the format all along: the iOS 1536×2048 capture's terminate
+is `0x00bc003f` = 47 << 18 | 63 (RENDER.md "screen" capture), and the
+A10's resized render patched "the PPP terminate clip".
+
+New option `--term V` (additive; the default stays 0x00040001; the dry run
+gives 28/28 vectors identical): TERMINATE0 = (tx−1) << 18 | (ty−1).
+
+| # | target | `--term` | pixels | expected (triangle area) |
+|---|---|---|---|---|
+| draw53 | 128×128 (`--rt-apple2 128,128`) | 0xc0003 | **5202**, 12 tiles, symmetric per-tile counts | ≈ 5243 |
+| draw54 | 256×256 | 0x1c0007 | **20 808** | ≈ 20 972 |
+| draw55 | 512×512 | 0x3c000f | 44 288 — the first stored pixel (index 89) has the colour for y = 128, so the shader's index wraps at 65 536 (prog-4 index arithmetic, not the GPU; open) | ≈ 83 886 |
+
+The 256×256 image is clean: the full triangle, every covered tile, no
+gaps. It was shown on the phone desktop as a PNG in Firefox.
+Recipe for a W×H target:
+
+    --rt W --rt-apple2 W,H --term $(( (tx-1)<<18 | (ty-1) ))
+
+With this, draw38–52's "3D walk visits only x<2, y<2" is fully explained.
+The region headers, f64[17] and r64[8] experiments there were run inside
+a 2×2 clip.

@@ -1,3 +1,8 @@
+**STATUS 2026-12-06 00:05: LARGER TARGETS WORK. The 64×64 clip was the
+PPP terminate TERMINATE0 (hard-coded 0x00040001 = 2×2 tiles); `--term
+(tx-1)<<18|(ty-1)` gives 5202 px at 128 and 20 808 px at 256. See the KB
+"LARGER RENDER TARGETS WORK (draw53–55)".**
+
 **STATUS 2026-12-06 (device, after handback 8): all six tests run plus
 split-mode region-header patches (draw44–52), no reboot. The corrected
 `--rt-apple2` values change nothing at 128/256. The 3D walk visits only

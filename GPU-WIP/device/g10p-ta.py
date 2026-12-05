@@ -165,6 +165,7 @@ def main():
     ap.add_argument('--frag-ls-layout', type=lambda x: int(x, 0), default=None, help='with --frag-prog 2: G11-style fragment shader word: clear bit 8 and bits 16..35, set this tile layout code at bit 26 (G11: 47 = 32x32, 63 = 32x16, 54 = 16x16)')
     ap.add_argument('--fs-sr', default='', help='with --frag-prog 3: the FS stores get_sr(N) for each listed N at [img + i*0x10000 + 4*sr51] (sr51 = pixel index in the tile)')
     ap.add_argument('--img', default='', help='with --frag-prog 4: W,XSR,YSR[,SHIFT] - the FS writes 0xff000000 | y << 8 | x to a linear W-wide 32-bit image at the image BO, index (y << SHIFT) + x (W = 1 << SHIFT)')
+    ap.add_argument('--term', type=lambda x: int(x, 0), default=None, help='PPP terminate TERMINATE0 word (default 0x00040001 = last tile column 1 << 18 | last row 1, i.e. 64x64); A10 format (tx-1) << 18 | (ty-1)')
     ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
     ap.add_argument('--img-out', default='', help='write the image BO (W x H 32-bit) to this file after the run')
     ap.add_argument('--frag-w3', type=lambda x: int(x, 0), default=None, help='with --frag-prog: fragment block word 3 (default ESL >> 32; G11: varying table USC address); -1 = a zeroed 0x40-byte table at code+0x2f00')
@@ -176,6 +177,10 @@ def main():
     ap.add_argument('--bg-only', action='store_true', help='with --bg-eot: background program only')
     ap.add_argument('--dump', action='store_true', help='print the buffers\' first words after')
     a = ap.parse_args()
+    global TERM0
+    TERM0 = 0x00040001 if a.term is None else a.term
+    if a.term is not None:
+        print('PPP terminate: TERMINATE0 %#x' % TERM0, flush=True)
 
     dev = U.Dev(U.render_node())
     H = U.heaps(dev)
@@ -224,7 +229,7 @@ def main():
             if o['vp']:
                 hdr |= 1 << 11
                 words += list(struct.unpack('<6I', struct.pack('<6f', a.rt / 2, a.rt / 2, a.rt / 2, -a.rt / 2, 0.0, 1.0)))
-            words += [o['wclamp'], o['outsel']] + ([0, 0, 0] if o['vary'] else []) + [o['pppctrl'], 0x00040001, 0]
+            words += [o['wclamp'], o['outsel']] + ([0, 0, 0] if o['vary'] else []) + [o['pppctrl'], TERM0, 0]
             blk = [hdr] + words
             if apple:
                 # AGXMetalA11 encodeAndEmitRenderState order: [fragment], OUTSEL, ISP, clip+vp,
@@ -253,7 +258,7 @@ def main():
                     assert 0 <= c32 <= 0xffffffff and 0 <= c16 <= 0xffffffff
                     blks.append([0xC0000, c32, c16])
                     print('varying counts: %08x %08x' % (c32, c16), flush=True)
-                blks.append([0x02000000, 0x00040001, 0])
+                blks.append([0x02000000, TERM0, 0])
                 pre, off = [], 0x100
                 for i, b in enumerate(blks):
                     struct.pack_into('<%dI' % len(b), buf.map, STREAM + off, *b)
@@ -286,7 +291,7 @@ def main():
         else:
             struct.pack_into('<3I', buf.map, STREAM, 0x300 | (st >> 32), st & 0xffffffff, TERMINATE)
         if not (a.draw and a.ppp):
-            struct.pack_into('<3I', buf.map, STREAM + 0x100, 0x02000000, 0x00040001, 0)
+            struct.pack_into('<3I', buf.map, STREAM + 0x100, 0x02000000, TERM0, 0)
     pages, pb = 0, 0
     if not a.no_fl:
         pb = parameter_buffer(f)
