@@ -1016,6 +1016,7 @@ split blocks, one PPP_STATE_UPDATE each, terminate block after the draw),
 | 09h | regs32[2] (0x10120) = 0x2f6 (all Rogue cull-disable bits) | no binning |
 | 10a | fragment block `{0xc0, 2, ESL\|8, ESL>>32, 0}`, stop ESL | no binning |
 | 10b/c | same with a store-probe ESL, presence 0xc0 / 0x3c0 | no binning, probe never runs |
+| 11a–d | R32 slots 1–3 (0x10130/0x10120/0x10128) permuted, and 0x3f003f in all three | no binning: PPP_SCREEN is not simply misplaced among them |
 
 Findings:
 
