@@ -134,6 +134,10 @@ def main():
     ap.add_argument('--unit-stride', type=lambda x: int(x, 0), default=UNIT_STRIDE, help='TA per-unit buffer stride (default %#x)' % UNIT_STRIDE)
     ap.add_argument('--frag-prog', type=int, default=0, help='with --ppp apple: fragment block {0xc0, 2, ESL|4*chunks, ESL hi, 0}; 1 = stop-only ESL (code+0x2800), 2 = ESL launching a store probe (A[sr0]=sr1+0x20 at buf+0xf4000, B[sr1]=sr0+0x20 at +0xf8000, lin_id at +0xfc000)')
     ap.add_argument('--frag-hdr', type=lambda x: int(x, 0), default=2, help='fragment block word 1 (default 2)')
+    ap.add_argument('--f64', default='', help='fragment (Start3D) regs64 overrides i=v,... applied last (0 0x10008 .. 17 0x16048, 18 0x10038)')
+    ap.add_argument('--f32', default='', help='fragment (Start3D) regs32 overrides i=v,... applied last')
+    ap.add_argument('--frag-ls-layout', type=lambda x: int(x, 0), default=None, help='with --frag-prog 2: G11-style fragment shader word: clear bit 8 and bits 16..35, set this tile layout code at bit 26 (G11: 47 = 32x32, 63 = 32x16, 54 = 16x16)')
+    ap.add_argument('--frag-w3', type=lambda x: int(x, 0), default=None, help='with --frag-prog: fragment block word 3 (default ESL >> 32; G11: varying table USC address); -1 = a zeroed 0x40-byte table at code+0x2f00')
     ap.add_argument('--frag-pres', type=lambda x: int(x, 0), default=0xc0, help='fragment block presence word (default 0xc0)')
     ap.add_argument('--frag-blk', default='', help='with --ppp apple: 5-word fragment program block first: presence,w1,buf_offset(0 = VA 0),w4')
     ap.add_argument('--ppp-bad', action='store_true', help='PPP state address = unmapped (base + 0x7f00000) to see whether it is fetched')
@@ -197,7 +201,9 @@ def main():
                 blks = []
                 if a.frag_prog:
                     fe = usc + 0x2800
-                    blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, fe >> 32, 0])
+                    w3 = fe >> 32 if a.frag_w3 is None else \
+                        ((usc + 0x2f00) & 0xffffffff if a.frag_w3 == -1 else a.frag_w3)
+                    blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, w3, 0])
                 elif a.frag_blk:
                     fp, fw1, fo, fw4 = (int(x, 0) for x in a.frag_blk.split(','))
                     fa = base + fo if fo else 0
@@ -411,6 +417,8 @@ def main():
         code.map[E:E + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[area:area + 0x2000] = b'\xef\xbe\xad\xde' * (0x2000 // 4)
         f64[hi], f64[di] = 2, ((usc + E) & 0xffffffff) | 4 * chunks
+    if a.frag_w3 == -1:
+        code.map[0x2f00:0x2f40] = bytes(0x40)
     if a.vs0 == 1:
         code.map[0:2] = struct.pack('<H', 0x0108)
     elif a.vs0 == 3:
@@ -463,6 +471,9 @@ def main():
         code.map[FE + 0x40:FE + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + FE + 0x40) & 0xffffffff) >> 6) << 38
         ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
+        if a.frag_ls_layout is not None:
+            ls = (ls & ~(1 << 8 | 0xfffff << 16)) | a.frag_ls_layout << 26
+            print('fragment shader word: %#x' % ls, flush=True)
         code.map[FE:FE + 10] = struct.pack('<QH', ls, 0x0108)
         buf.map[0xf4000:0x100000] = b'\xef\xbe\xad\xde' * (0xc000 // 4)
         print('fragment probe kernel: %d B at code+%#x' % (len(k), FE + 0x40), flush=True)
@@ -536,6 +547,12 @@ def main():
         assert a.pb_fill & 0xffff == 0
         flags |= 64 | 256 | a.pb_fill
     flags |= {0: 0, 1: 16, 2: 32}[a.pm_copy]
+    for arr, spec, name in ((f64, a.f64, 'f64'), (f32, a.f32, 'f32')):
+        for kv in (x for x in spec.split(',') if '=' in x):
+            i_, v_ = kv.split('=')
+            arr[int(i_, 0)] = int(v_, 0)
+        if spec:
+            print('%s: %s' % (name, ' '.join('%#x' % w for w in arr)), flush=True)
     rec = struct.pack('<II8I11Q3Q3QQIIQQ15II19Q3Q', 0x314a4154 if not ovs else 0x324a4154,
                       flags, *regs32, *regs64, *units,
                       base + MLIST, base + MTILE, base + VHEAP,

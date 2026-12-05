@@ -1571,3 +1571,51 @@ Next: the fragment side for real primitives. This means the fragment
 program block (G11 0x180 layout vs our 0xc0), the varying/binding table
 pointer, ISP/fragment control (scissor enable plus the scissor array), and
 how the fragment job walks the new control streams.
+
+### Fragment side after binning (draw17–23, 2026-12-05): cheap G11-guided tests
+
+All runs use the baseline `--ppp apple --vdm-state 0x48004000,2,4
+--frag-prog 2`, mostly with a full-screen triangle. There were 23 runs, no
+hangs (every timeout recovered and the post-render compute passed), at
+32.0 °C. New script options (additive; the dry run is identical): `--f64` /
+`--f32` (fragment register overrides), `--frag-w3` (fragment block word 3;
+-1 = a zeroed table at code+0x2f00) and `--frag-ls-layout` (G11-style
+fragment shader word).
+
+| change | result |
+|---|---|
+| OUTSEL bit 16 (G11 always sets it) | FS 0 hits, no other change |
+| fragment block presence **0x180** (G11) | **the TA times out** (recovers). The G10 uses 0xc0, as the kext decode said |
+| `--frag-w3 -1` (zeroed varying table), alone and with OUTSEL 16 | FS 0 hits |
+| ISP control 0 / 0x200 / 0x10000 (ours 0x40000 = stencil test enable in the G13 layout) | FS 0 hits |
+| `--r18` (0x10038) **0x100 or 0x200** | **the fragment job times out** (-110, recovers). 0x40/0x80 are inert |
+| `--r64 0=0x200 --r18 0x280` (G11 pair), `0x100/0x100`, `0x200/0x200` | completes. **TA 0x10140 and fragment 0x10038 must match** (the region-header layout); 0/0 (ours) is consistent |
+| `--f32 9=2` (G11 tilebuffer size), `--f64 17=0x100000014` (rgn \| rgn_pages << 32) | no change |
+| `--frag-ls-layout 47 / 54` (G11 fragment shader word), `--frag-hdr 0` | FS 0 hits |
+| `--count` | **bg/EOT run on 2 tiles with binning (1 tile without)**. The fragment job visits a binned tile, but the FS never launches |
+
+**The parameter buffer has real TA output.** The debug kernel's
+`pb page` dmesg lines (not shown by gpu-ta.sh's filter) after a binned
+run:
+
+    pb 0xff:  00000002 00002808 0000002c 00040000 00040000 002e0f00 0e000000 00000000
+       +020:  00180080 00004400 01c24100 43018300 00000084 0f001000 00000000 e0014050
+       +040:  82850001 000f0308
+    pb 0xd7:  2c170000 00000000 c0000000            (tile control stream)
+       +080:  2c110000 00000000 ffffff80 c0000000
+    pb 0xe2:  2c170000 00000000 c0000000            (second tile)
+    pb 0xcd:  00000001 80000000 00000001 84000008 00000001 84000000
+    pb 0xd2/0xdd/0xe3/0xf9:  0c3eN001 00000008 … (PM page tables), 0xdb/0xfb: 080c3dc1 / 080c3fa1 (directory)
+
+Page 0xff is the state/primitive block the ISP reads:
+- word 0 = the fragment block's word 1 (`--frag-hdr`; it reads 0 with
+  `--frag-hdr 0`);
+- then the FS ESL low word (0x2808) and word 3 (0x2c);
+- then the ISP control/face/stencil words;
+- then what looks like packed vertex data.
+
+Next: decode the control-stream entry (`2c170000`, `2c110000 … ffffff80`)
+and the primitive block, and find why the ISP doesn't launch the FS. The
+candidates are the fragment block words as stored (word 1 = counts, word
+3), the depth/visibility path (no depth buffer is bound), and
+pass-type/tag-write handling.
