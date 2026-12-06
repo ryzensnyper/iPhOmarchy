@@ -3572,3 +3572,41 @@ the proof against `245d565` gives 42 same, 7 intentional, 0 unexplained):
   host de-tiling) and `--img-cached` (via a `flags` argument on
   `g10p-uapi.BO`, default unchanged);
 - a row-table readback after the job.
+
+## MMU level-1 fault resolved + full-screen 1080×1920 image (draw77–78, device, 2026-12-06)
+
+**Root cause of the draw67–72 level-1 MMU fault** [proven]:
+
+1. `g10p-ta.py` ran its initial `control` compute job *before* creating and
+   mapping the image BO at `0x800400000` (L1 page-directory entry 2).
+2. `pvr_mmu_op_context_destroy()` defers MMU cache flushes on map operations
+   (`/* Map flushes can be deferred. */`), relying on `pvr_job_submit()` →
+   `pvr_mmu_flush_exec()` to bump `HEAP_MMU_GEN` before the next job.
+3. The DEBUG debugfs entry point `pvr_apple_t8015_render_write()` bypasses
+   `pvr_job_submit()` and never called `pvr_mmu_flush_exec()`. As a result,
+   `HEAP_MMU_GEN[0]` was never bumped after mapping `img`, so the firmware's
+   generation check (`fw 0x19cd4(0)`, called by TA dispatch `0xc5a2`) saw
+   `old_gen == new_gen` and skipped invalidating context 0.
+4. Because PD entry 0 (`buf` at `0x800100000`) and PD entry 2 (`img` at
+   `0x800400000`) share the same 64-byte L1 page-directory cache line, the
+   `control` compute job left a stale zero for `L1[2]` in the MMU/SLC cache;
+   once a heavy fragment job evicted L1 TLB entries (> 16 pages) and re-walked
+   L1, it faulted at **level 1** on valid mapped addresses.
+
+Running a 1-workgroup compute job *after* mapping `img` and *before* writing
+`apple_g10p_render` (`--pre-flush` in `g10p-ta.py`, saving/restoring
+`code[0:0x200]`) triggers `pvr_mmu_flush_exec()` → `HEAP_MMU_GEN[0] +=
+0x400000` → full firmware MMU invalidation (`G10P_RGX_MMU_INVAL` level 4) on
+the existing TAJ2 module with no kernel rebuild. (In Phase 3, real kernel
+render-job submission goes through `pvr_job_submit()`, which already calls
+`pvr_mmu_flush_exec()`.)
+
+| # | test | result |
+|---|---|---|
+| draw77 | 512×512 `--img-rowtab --pre-flush` (same recipe as draw68m) | **84 050 px**, 0 faults (`RGX 0x17040 = 0`), EOT 39 / BG 33, post-render compute 2.5 ms (`0x22222222`), 32/32 compute after ok |
+| draw78 | **1080×1920 full screen** `--rt-apple3 1080,1920 --img-big 1080,1920,80,81 --img-rowtab --pre-flush` | **663 552 px written** (exact recipe triangle area, bbox `(108,194)..(971,1727)`, **0 bad pixels** out of 663 552 against `0xff000000 \| (((y << 8) + x) & 0xffff)`), 0 faults (`RGX 0x17040 = 0`), EOT 254 / BG 122, PM returned 37 pages to free list, post-render compute 2.8 ms, 32/32 compute after ok; converted to PNG and displayed in Firefox on the phone's labwc desktop |
+
+Script change: opt-in `--pre-flush` in `device/g10p-ta.py` (dry-run proof
+against `9bf5167`: **49 same, 0 intentional, 0 new, 0 unexplained**, all
+checks ok). Blocker 1 is closed; **Blocker 2 (real EOT/tilebuffer/PBE output
+path)** is now the active front.

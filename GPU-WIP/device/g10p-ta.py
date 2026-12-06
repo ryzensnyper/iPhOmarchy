@@ -245,6 +245,7 @@ def make_parser():
     ap.add_argument('--rowtab-mod', type=int, default=0, help='with --img-rowtab: table[y] points at row y %% M (draw70 page-spread probe; 0 = off)')
     ap.add_argument('--img-tiled', action='store_true', help='with --img-rowtab: store 32x32 tiles as 4 KiB blocks (row table + x table), so a tile touches one 16 KiB page; readback de-tiles (draw71: linear full-frame stores fault the GPU MMU)')
     ap.add_argument('--img-cached', action='store_true', help='with --img-big: create the image BOs without BO_BYPASS_DEVICE_CACHE (draw72 probe: uncached store traffic vs MMU walk faults)')
+    ap.add_argument('--pre-flush', action='store_true', help='run a 1-workgroup compute job after mapping the image BO and before apple_g10p_render, so pvr_mmu_flush_exec() bumps HEAP_MMU_GEN and invalidates stale L1 PD cache lines (fixes draw67-72 level-1 MMU fault on TAJ2)')
     ap.add_argument('--img-rowtab', action='store_true', help='with --img-big --frag-prog 4: per-row base table (H 32-bit low words at buf+0x58000, entry y = IMG + y*W*4): the FS loads the row base into r6:r7 (no ALU on the base) and the proven store32(3, r6, r0) adds x only (< 65 536), so the whole frame is reachable without the 16-bit index wrap. Unproven: the base comes from a load, not from addr/mov')
     ap.add_argument('--term', type=lambda x: int(x, 0), default=None, help='PPP terminate TERMINATE0 word (default 0x00040001 = last tile column 1 << 18 | last row 1, i.e. 64x64); A10 format (tx-1) << 18 | (ty-1)')
     ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
@@ -1114,6 +1115,16 @@ def main():
             for o, v in tail:
                 rec += struct.pack('<QQ', o, v)
     print('geometry job: buffer %#x, stream %#x' % (base, base + STREAM), flush=True)
+    if a.pre_flush:
+        saved_code = bytes(code.map[0:0x200])
+        ms, err = P.run_kernel(dev, cctx, usc, code, stream, state, out,
+                               (A.mov(4, 0x11111112) + A.mov(8, 0) + A.store32(4, 2, 8) + A.wait(2)).hex(),
+                               32, 32)
+        code.map[0:0x200] = saved_code
+        v = struct.unpack_from('<I', out.map, 0)[0]
+        print('pre-flush compute: %s, word %#x' % ('%.1f ms' % ms if ms is not None else err, v), flush=True)
+        if v != 0x11111112:
+            return 1
     fd = os.open(f, os.O_WRONLY)
     try:
         if a.split is not None:

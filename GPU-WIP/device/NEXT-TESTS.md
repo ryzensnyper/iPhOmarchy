@@ -1,3 +1,12 @@
+**STATUS 2026-12-06 (device, draw77–78): Blocker 1 SOLVED. The draw67–72
+level-1 MMU fault was a missing `pvr_mmu_flush_exec()` after mapping the
+image BO (`g10p-ta.py` ran `control` before mapping `img`, and the DEBUG
+debugfs path bypassed `pvr_job_submit()`). Adding `--pre-flush` (a 1-WG
+compute job after mapping `img`) bumps `HEAP_MMU_GEN` and clears the stale
+L1 PD cache: draw77 (512×512) wrote 84 050 px and draw78 (1080×1920 full
+screen) wrote all 663 552 px with 0 faults and 0 bad pixels (displayed in
+Firefox on labwc). Blocker 2 (real EOT/tilebuffer/PBE output) is next.**
+
 **STATUS 2026-12-06 (device, draw64–76): T1/T2 pass (row table:
 10 506 / 20 808 px; a loaded base works). T3 is blocked by a GPU MMU
 level-1 fault on valid addresses once a heavy job stores across more than
