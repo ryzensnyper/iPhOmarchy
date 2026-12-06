@@ -1,3 +1,12 @@
+**STATUS 2026-12-06 (device, draw79): Blocker 2 CRACKED — real hardware PBE
+colour output proven in both compute (2.8 ms, `0xff4080ff`) and fragment
+rendering (draw79: 256×256 `--frag-prog 6 --frag-hdr 0x12 --pre-flush`,
+84 B FS, 20 808 px written as `0xff4080ff`, 0 faults) via `USC Texture`
+(`0x17`) + 24-byte G10P `PBE` descriptor (`buf+0xe4000`) + `0x31`
+(`image_write_block`), matching Mesa G11. Next (after thermal cooldown):
+draw80 1080×1920 full-screen via hardware PBE, then tilebuffer `st_tile`/
+`ld_tile`/EOT `a2767` and varyings (`iter`/`ldcf`).**
+
 **STATUS 2026-12-06 (device, draw77–78): Blocker 1 SOLVED. The draw67–72
 level-1 MMU fault was a missing `pvr_mmu_flush_exec()` after mapping the
 image BO (`g10p-ta.py` ran `control` before mapping `img`, and the DEBUG

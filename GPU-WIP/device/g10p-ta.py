@@ -730,12 +730,12 @@ def main():
     img_w = img_h = 0
     IMG = gen + a.img_base
     IMG_W = IMG_H = 0
-    if a.frag_prog in (3, 4, 5) or a.eot_pbe is not None:
-        assert not a.img_big or a.frag_prog == 4, '--img-big needs --frag-prog 4'
+    if a.frag_prog in (3, 4, 5, 6) or a.eot_pbe is not None:
+        assert not a.img_big or a.frag_prog in (4, 6), '--img-big needs --frag-prog 4 or 6'
         assert not a.pbe_desc or (a.frag_prog == 4 and a.ppp.strip("'\"").split(',')[0] == 'apple'), \
             '--pbe-desc needs --frag-prog 4 and --ppp apple'
-        assert a.frag_prog in (3, 4, 5) or not a.img, '--img needs --frag-prog 4'
-        if a.frag_prog == 4 and a.img_big:
+        assert a.frag_prog in (3, 4, 5, 6) or not a.img, '--img needs --frag-prog 4'
+        if a.frag_prog in (4, 6) and a.img_big:
             IMG_W, IMG_H, XS, YS = (int(x, 0) for x in (a.img_big.split(',') + ['80', '81'])[:4])
             img_w, img_h = IMG_W, IMG_H
             isz = (img_w * img_h * 4 + 0x3fff) & ~0x3fff   # 16 KiB pages on the D21 kernel (draw66: 0x7e9000 -> EINVAL)
@@ -768,7 +768,25 @@ def main():
             print('PBE image BO %dx%d at %#x (%#x B, descriptor VA %#x)'
                   % (img_w, img_h, IMG, isz, (base + 0xe0200) if a.pbe_capture else IMG), flush=True)
         FE, chunks = 0x2800, 2
-        if a.frag_prog == 3:
+        if a.frag_prog == 6:
+            assert a.img_big, '--frag-prog 6 needs --img-big W,H'
+            W, H = img_w, img_h
+            assert (W * 4) % 16 == 0, 'PBE linear stride must be a multiple of 16 B'
+            pbe_w0 = (2 | (0 << 3) | (0x28 << 5) | (0 << 12)
+                      | (0 << 15) | (1 << 17) | (2 << 19) | (3 << 21)
+                      | ((W - 1) << 23) | ((H - 1) << 37))
+            pbe_w1 = ((IMG >> 4) & ((1 << 36) - 1)) | ((W * 4 - 16) << 40)
+            struct.pack_into('<3Q', buf.map, 0xe4000, pbe_w0, pbe_w1, 0)
+            pbe_va = base + 0xe4000
+            # image_write_block 2D (G10P a2877 / G11 0x31): data r4..r7 (R=8), coords r0:r1 (C=0), PBE slot T=0
+            img_wr = struct.pack('<Q', 0x31 | (1 << 8) | (8 << 10) | (0x09 << 24) | (0xf << 44) | (2 << 48))
+            k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                 + A.mov(4, 0x3f800000) + A.mov(5, 0x3f000000)
+                 + A.mov(6, 0x3e800000) + A.mov(7, 0x3f800000)
+                 + img_wr + A.wait(4))
+            print('image-pbe: %dx%d RGBA8 UNORM at %#x (%#x B), PBE desc at %#x, FS 0x31 write'
+                  % (W, H, IMG, isz, pbe_va), flush=True)
+        elif a.frag_prog == 3:
             FSR = [int(x, 0) for x in a.fs_sr.split(',') if x]
             assert 1 <= len(FSR) <= 16
             k = A.get_sr(2, 51) + A.wait(4)
@@ -899,7 +917,11 @@ def main():
         code.map[FE + 0x40:FE + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + FE + 0x40) & 0xffffffff) >> 6) << 38
         ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
-        code.map[FE:FE + 10] = struct.pack('<QH', ls, 0x0108)
+        if a.frag_prog == 6:
+            usc_tex = 0x17 | (0 << 8) | (1 << 20) | (((base + 0xe4000) >> 2) << 26)
+            code.map[FE:FE + 18] = struct.pack('<QQH', usc_tex, ls, 0x0108)
+        else:
+            code.map[FE:FE + 10] = struct.pack('<QH', ls, 0x0108)
         print('fragment program %d: %d B at code+%#x' % (a.frag_prog, len(k), FE + 0x40), flush=True)
     if a.frag_prog == 1:
         code.map[0x2800:0x2802] = struct.pack('<H', 0x0108)
@@ -1199,7 +1221,7 @@ def main():
             bad = [y for y in range(img_h) if got[y] != (IMG + (y % (a.rowtab_mod or img_h)) * img_w * 4) & 0xffffffff]
             print('row table after job: %d of %d entries changed%s' % (len(bad), img_h,
                   '; first ' + ' '.join('%d:%#x' % (y, got[y]) for y in bad[:6]) if bad else ''), flush=True)
-        if a.frag_prog in (4, 5):
+        if a.frag_prog in (4, 5, 6):
             npix = img_w * img_h
             if a.img_tiled:
                 TX = (img_w + 31) // 32

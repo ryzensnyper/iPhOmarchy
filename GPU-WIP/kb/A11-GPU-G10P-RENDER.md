@@ -3610,3 +3610,46 @@ Script change: opt-in `--pre-flush` in `device/g10p-ta.py` (dry-run proof
 against `9bf5167`: **49 same, 0 intentional, 0 new, 0 unexplained**, all
 checks ok). Blocker 1 is closed; **Blocker 2 (real EOT/tilebuffer/PBE output
 path)** is now the active front.
+
+## Real hardware PBE colour output (draw79, device, 2026-12-06)
+
+Cross-checking the G10P ISA tables (`a2877`, `a4301`, `a2767`), `bg65.asm` /
+`eot01.asm`, and the A12/G11 Mesa port (`OrchardLinux/mesa#44`) resolved the
+real colour-output path on G10P:
+
+- **`a6223` (`0x21`) is `texture_load`, not a store** (explaining draw37's 0 px):
+  in `bg65.asm` it is followed by `wait a` and `a4301` (`0x09` = `st_tile`,
+  matching G11's 8-byte `st_tile` layout; bit 51 selects `ld_tile`).
+- **`a2877` (`0x31`) is `image_write_block`** (8 bytes for 2D, identical bit
+  layout to G11 `agx_pack.c`: `0x31 | (1<<8) | ((R&0x3f)<<10) | ((C&0xf)<<16)
+  | ((T&0xf)<<20) | (0x09<<24) | ((T>>4)<<32) | ((C>>4)<<36) | ((R>>6)<<40) |
+  (coh<<44) | (2<<48)`).
+- **24-byte G10P `PBE` descriptors are delivered directly in the shader's ESL**
+  via the 8-byte `USC Texture` state-loader entry (`tag = 0x17`, `start` at
+  15:8, `count` at 25:20, `pbe_va >> 2` at 63:26), with `texture_state_register_count`
+  set in the launch / PPP word (`0x13` in CDM launch word 0; `--frag-hdr 0x12`
+  in PPP fragment block word 1). No firmware-private PDS pointer is needed.
+- **Linear RGBA8 UNORM PBE descriptor** (matching G11 `cmdbuf.xml`):
+  `w0 = 2 (2D) | 0<<3 (Linear) | 0x28<<5 (R8G8B8A8) | 0<<12 (UNORM) |
+  (0<<15|1<<17|2<<19|3<<21) (RGBA) | (W-1)<<23 | (H-1)<<37`,
+  `w1 = (va>>4) | ((W*4 - 16) << 40)`, `w2 = 0` (`AGX_PBE_STRIDE_BIAS = 16`).
+  (Note: the earlier `pbe_descriptor()` helper used `channels = 4`, not `0x28`.)
+- **`a2767` (`0x71`) in `eot01.asm`** is G10P's 6-byte EOT hardware
+  tilebuffer → PBE block writeback instruction (`o3 = 0..15` selects PBE slot;
+  next follow-up once tilebuffer `st_tile` is enabled).
+
+| # | test | result |
+|---|---|---|
+| comp-pbe | Compute PBE probe (`/run/t/test-pbe-comp.py`): 64×64 linear RGBA8 UNORM PBE at `out+0x400`, `USC Texture 0x17`, CDM `0x13`, FS-style `0x31` writing `(1.0, 0.5, 0.25, 1.0)` at `(3, 2)` | **2.8 ms**, `img[2*64+3] = 0xff4080ff` (exact RGBA8 UNORM hardware conversion, 1 pixel changed), 0 faults, 32/32 compute ok |
+| draw79 | **256×256 FS → Hardware PBE** (`--frag-prog 6 --frag-hdr 0x12 --img-big 256,256,80,81 --pre-flush`, 84 B FS writing float `(1.0, 0.5, 0.25, 1.0)` via `0x31`, PBE desc at `buf+0xe4000`, zero row table / zero address math) | **20 808 px written**, all **`0xff4080ff`**, EOT 12 / BG 7, `RGX 0x17040 = 0`, post-render compute 2.8 ms, 32/32 compute after ok |
+
+Note: putting the PBE descriptor at `buf+0xe0000` first clobbered `--vs0 3`'s
+vertex X-position table at `buf+0xe0000..0xe3000`; moving it to `buf+0xe4000`
+resolved that immediately.
+
+Script change: opt-in `--frag-prog 6` in `device/g10p-ta.py` (dry-run proof
+against `5ecde8b`: **49 same, 0 intentional, 0 new, 0 unexplained**, all
+checks ok). Next (once battery cools below 36.5 °C): draw80 full-screen
+1080×1920 via hardware PBE (`--frag-prog 6`), then tilebuffer (`st_tile` /
+`ld_tile` / `a2767` EOT writeback) and varyings (`iter` `0x11` / `iterproj`
+`0x51` / `ldcf` `0x91`).
