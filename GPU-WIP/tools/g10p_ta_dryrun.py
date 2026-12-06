@@ -313,6 +313,9 @@ INTENTIONAL_DIFFS = {
     'ninth-img1080-256': '--img-rowtab added (per-row base table)',
     'ninth-1080-full': '--img-rowtab added (per-row base table)',
     'ninth-1080-a3': '--img-rowtab added (per-row base table)',
+    # device session 12-06 (draw64-76): images > 1 MiB are 16 KiB-rounded and
+    # split into 1 MiB BOs (compare against 245d565 shows only this one)
+    'img-rowtab-1080': 'image BO 16 KiB-rounded + split into 1 MiB BOs (draw67)',
 }
 
 # Vectors the 0d436f6 base cannot parse at all (the eleventh-session options).
@@ -793,12 +796,16 @@ def imgbig_check(script):
             '--frag-prog', '4']
 
     mod, bos, rec, buf, _out = run_vector(script, base + ['--img-big', '1080,1920', '--img-rowtab'])
-    isz = (1080 * 1920 * 4 + 0xfff) & ~0xfff
-    big = [b for b in bos if b.size == isz]
-    if len(big) != 1 or big[0].addr != 0x8000400000:
+    # 16 KiB pages; > 1 MiB is split into 1 MiB BOs at consecutive VAs
+    # (draw67: one big BO faulted past its first 1 MiB)
+    isz = (1080 * 1920 * 4 + 0x3fff) & ~0x3fff
+    img0 = 0x8000400000
+    big = sorted((b for b in bos if img0 <= b.addr < img0 + isz), key=lambda b: b.addr)
+    want = [(img0 + o, min(0x100000, isz - o)) for o in range(0, isz, 0x100000)]
+    if [(b.addr, b.size) for b in big] != want:
         print('FAIL: --img-big BOs %r' % ([(hex(b.addr), hex(b.size)) for b in bos],))
         ok = False
-    elif (big[0].addr & 0xffffffff) + 1080 * 1920 * 4 > 0x100000000:
+    elif (img0 & 0xffffffff) + 1080 * 1920 * 4 > 0x100000000:
         print('FAIL: --img-big base low word + offset carries')
         ok = False
 
@@ -848,7 +855,7 @@ def imgbig_check(script):
             if not (len(sv) == 1 and 'dr6' in sv[0] and 'r3' in sv[0]):
                 print('FAIL: %s stores %r' % (name, sv))
                 ok = False
-    print('imgbig-check: %s (%#x B BO at %#x, row table at buf+0x58000, one '
+    print('imgbig-check: %s (%#x B image in 1 MiB BOs at %#x, row table at buf+0x58000, one '
           'store %s, plain --img untouched)'
           % ('ok' if ok else 'FAILED', isz, 0x8000400000,
              sts[0] if sts else '-'))

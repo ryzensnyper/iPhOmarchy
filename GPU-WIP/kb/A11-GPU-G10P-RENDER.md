@@ -3501,3 +3501,74 @@ Deferred. (A) is only **[dry]** until the loaded-base store lands, and (B) has n
 - The PBE descriptor hand-over is static decode + hypothesis; no PDS address was captured.
 - The descriptor-free tilebuffer route has no new evidence.
 - No device access, no kernel patch, no build, nothing pushed.
+
+## Handback-11 tests (draw64–76, device, 2026-12-06)
+
+The eleventh offline round (`245d565`) was reviewed and its proof re-run:
+34 same / 6 intentional / 9 new / 0 unexplained against `0d436f6`, every
+check ok, feature `grep -c` list identical. Its B1 correction is right: B1's
+EOT program word was `0x2 0x3008` (draw36 log), which the new probes use.
+
+**Row table: the base may come from a load** (proven). `--img-rowtab`
+(`load32 r6, [dr4 + y]`, `mov r7, hi`, `store32 r3, [dr6], x`) is
+byte-for-byte as good as the register path:
+
+| # | test | result |
+|---|---|---|
+| draw64 | T1 `--rt-apple3 256,128 --img-big 256,128 --img-rowtab` | **10 506 px**, colour = position (pixel 3455 = y 13, x 127) |
+| draw65 | T2 256×256 row table | **20 808 px** (= the register path) |
+| draw66 | T3 1080×1920 | `CREATE_BO` **EINVAL**: size 0x7e9000 is 4 KiB-rounded; the D21 kernel has 16 KiB pages → rounded to 0x3fff |
+| draw67 | T3, one 0x7ec000 BO | fragment −110, MMU fault **write va 0x80053ac80, level 1, requester 0x11** (a valid pixel: row 298, x 496) |
+| draw68a | T3 with the image split into 1 MiB BOs (`SplitBO`) | same fault class (va 0x800556400, level 1) |
+| draw68b/c | 256×256 row table at `--img-base 0x500000` / `0x1000000` | 20 808 px each — the VA range is fine |
+| draw68d | 512×1024 row table (2 MiB, 2 BOs) | fault va 0x800454440 (inside the **first** MiB), level 1 |
+| draw68e | 256×256 target, 256×2048 image (2 BOs, writes in the first 256 KiB) | 20 808 px — two BOs are fine |
+| draw68f | 256×256 target, 1024×256 image (writes to +0xE5000) | 20 808 px — the whole first MiB is writable |
+| draw68g | 512×256 row table | **41 820 px** (area 41 943) |
+| draw68h | 256×1024 row table | fault va 0x800432dc0, level 1 |
+| draw68i | 64×1024, register path (no load) | 21 008 px |
+| draw68j | 256×1024 row table, triangle in the top rows | 18 360 px |
+| draw68k | row-table readback after draw68h | 0 of 1024 entries changed |
+| draw68l | 256×1024 row table, small triangle in rows ~308–511 | 21 012 px — rows ≥ 256 are fine |
+| draw68m | 512×512 row table (~84 k px) | fault, level 1 |
+| draw69 | draw68m with 200 waits after the load (`--rowtab-wait 200`) | same fault — not load latency |
+| draw70 | draw68m with `--rowtab-mod 64` (stores folded into 64 rows = 8 pages) | **24 192 px, no fault** |
+| draw70b/c | `--rowtab-mod 128` (16 pages) / `256` (32 pages) | **44 288 px ok** / fault |
+| draw71a | 256×256 `--img-tiled` (32×32 tiles as 4 KiB blocks, x table) | 20 808 px, identical after de-tiling |
+| draw71b | 512×512 `--img-tiled` | fault va 0x800427fc0 (tile 39), level 1 |
+| draw72 | 512×512 row table, image BO without `BYPASS_DEVICE_CACHE` (`--img-cached`) | same fault |
+
+**The full-screen blocker is now an MMU fault, not the shader.**
+[proven] An FS store to a mapped, valid image address faults at page-table
+**level 1** (draw57's unmapped holes were level 0) when a heavy job
+(≳ 80 k stores) spreads its stores over more than ~16–32 distinct 16 KiB
+pages. The same job confined to ≤ 16 pages runs clean; ~50 pages at
+~20 k stores also ran clean. It does not depend on the load, the wait
+count, the VA, the BO split, the row number, the tile layout or the BO
+cache flag. [hypothesis] The page walk on a TLB miss fails while
+something invalidates or changes the GPU MMU during the 3D job (the PM
+returning or mapping parameter-buffer pages is the first candidate); a
+working set that stays in the TLB never walks. Kernel/firmware side:
+the T8015 page-table setup, MMU cache invalidation during the fragment
+job, and whether the PM's catalogue updates race the USC walks.
+
+**EOT probes (B1 form) — the EOT path reads and stores** (proven):
+
+| # | test | result |
+|---|---|---|
+| draw73 | T4 `--eot-pbe 1` (128×128) | **buf+0xf0000 = 33333333**, rest deadbeef — the EOT stores |
+| draw74 | T5 `--eot-pbe 0` (no `A.end`) | all deadbeef: **the EOT needs the `A.end` tail** |
+| draw75 | T5 `--eot-pbe 2` (index r1) | 33333333 — a nonzero index register works |
+| draw76 | T6 `--eot-sr12` | **sr0..11 = 3 3 0 0 0x20 0x20 1 0 0x20 0x20 1 0** — the last tile's (x, y) = (3, 3) on 4×4 tiles, 32×32 twice, then a 1 |
+
+No hang anywhere in draw64–76; every fault recovered with the driver reset,
+and the post-job compute check passed after each run.
+
+Script changes from the device session (all opt-in, defaults unchanged;
+the proof against `245d565` gives 42 same, 7 intentional, 0 unexplained):
+- the image BO is rounded to 16 KiB;
+- images > 1 MiB become `SplitBO` (1 MiB BOs at consecutive VAs);
+- `--img-base`, `--rowtab-wait`, `--rowtab-mod`, `--img-tiled` (with
+  host de-tiling) and `--img-cached` (via a `flags` argument on
+  `g10p-uapi.BO`, default unchanged);
+- a row-table readback after the job.

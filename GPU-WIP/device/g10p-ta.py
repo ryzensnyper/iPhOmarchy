@@ -87,6 +87,49 @@ def debugfs_file():
     raise SystemExit('no apple_g10p_render (DEBUG module not loaded?)')
 
 
+class _CatMap:
+    """bytes view over consecutive BO maps (slice reads, whole-range writes)"""
+    def __init__(self, parts):
+        self.parts = parts
+
+    def __len__(self):
+        return sum(len(p.map) for p in self.parts)
+
+    def __getitem__(self, sl):
+        start, stop, _ = sl.indices(len(self))
+        out, off = [], 0
+        for p in self.parts:
+            n = len(p.map)
+            lo, hi = max(start - off, 0), min(stop - off, n)
+            if lo < hi:
+                out.append(p.map[lo:hi])
+            off += n
+        return b''.join(out)
+
+    def __setitem__(self, sl, data):
+        assert sl == slice(None) and len(data) == len(self), 'whole-range writes only'
+        off = 0
+        for p in self.parts:
+            n = len(p.map)
+            p.map[:] = data[off:off + n]
+            off += n
+
+
+class SplitBO:
+    """An image larger than 1 MiB as 1 MiB BOs at consecutive GPU VAs.
+
+    draw67 (2026-12-06): one 0x7ec000-byte BO at 0x800400000 faulted on the
+    first FS write past 1 MiB (write va 0x80053ac80, MMU fault level 1),
+    while 1 MiB BOs work: the T8015 GPU mapping of a BO currently covers only
+    its first 1 MiB page table.  Splitting keeps every BO inside one table."""
+    def __init__(self, dev, vm, addr, size, chunk=0x100000, flags=None):
+        assert addr % chunk == 0, 'split image base must be 1 MiB aligned'
+        kw = {'flags': flags} if flags is not None else {}
+        self.parts = [U.BO(dev, vm, addr + o, min(chunk, size - o), **kw) for o in range(0, size, chunk)]
+        self.addr, self.size = addr, size
+        self.map = _CatMap(self.parts)
+
+
 def parameter_buffer(f):
     return int(open(os.path.join(os.path.dirname(f), 'apple_g10p_pb')).read(), 16)
 
@@ -197,6 +240,11 @@ def make_parser():
     ap.add_argument('--img-da', action='store_true', help='retired: the DA/xor_load probe was never implemented; --img-da now errors')
     ap.add_argument('--img-imm', action='store_true', help='retired: G10P.xml memindex case 1 is a 16-bit sign-extended immediate, so it cannot carry a 32-bit pixel index; --img-imm now errors (use --img-rowtab)')
     ap.add_argument('--img-big', default='', help='with --frag-prog 4: W,H[,XSR,YSR] - a size-checked image BO of round_up(W*H*4,0x1000) at general+0x400000 and a 32-bit index ((y*W + x) * 4 added to the base register low word, so it cannot wrap at 65 536 pixels)')
+    ap.add_argument('--img-base', type=lambda x: int(x, 0), default=0x400000, help='image BO offset from the general heap base (default 0x400000; draw68 VA-range probe)')
+    ap.add_argument('--rowtab-wait', type=int, default=8, help='with --img-rowtab: wait halfwords (0x0038) after the row-table load (default 8; draw69 latency probe)')
+    ap.add_argument('--rowtab-mod', type=int, default=0, help='with --img-rowtab: table[y] points at row y %% M (draw70 page-spread probe; 0 = off)')
+    ap.add_argument('--img-tiled', action='store_true', help='with --img-rowtab: store 32x32 tiles as 4 KiB blocks (row table + x table), so a tile touches one 16 KiB page; readback de-tiles (draw71: linear full-frame stores fault the GPU MMU)')
+    ap.add_argument('--img-cached', action='store_true', help='with --img-big: create the image BOs without BO_BYPASS_DEVICE_CACHE (draw72 probe: uncached store traffic vs MMU walk faults)')
     ap.add_argument('--img-rowtab', action='store_true', help='with --img-big --frag-prog 4: per-row base table (H 32-bit low words at buf+0x58000, entry y = IMG + y*W*4): the FS loads the row base into r6:r7 (no ALU on the base) and the proven store32(3, r6, r0) adds x only (< 65 536), so the whole frame is reachable without the 16-bit index wrap. Unproven: the base comes from a load, not from addr/mov')
     ap.add_argument('--term', type=lambda x: int(x, 0), default=None, help='PPP terminate TERMINATE0 word (default 0x00040001 = last tile column 1 << 18 | last row 1, i.e. 64x64); A10 format (tx-1) << 18 | (ty-1)')
     ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
@@ -679,7 +727,7 @@ def main():
     img_mapped = False
     img = None
     img_w = img_h = 0
-    IMG = gen + 0x400000
+    IMG = gen + a.img_base
     IMG_W = IMG_H = 0
     if a.frag_prog in (3, 4, 5) or a.eot_pbe is not None:
         assert not a.img_big or a.frag_prog == 4, '--img-big needs --frag-prog 4'
@@ -689,12 +737,16 @@ def main():
         if a.frag_prog == 4 and a.img_big:
             IMG_W, IMG_H, XS, YS = (int(x, 0) for x in (a.img_big.split(',') + ['80', '81'])[:4])
             img_w, img_h = IMG_W, IMG_H
-            isz = (img_w * img_h * 4 + 0xfff) & ~0xfff
+            isz = (img_w * img_h * 4 + 0x3fff) & ~0x3fff   # 16 KiB pages on the D21 kernel (draw66: 0x7e9000 -> EINVAL)
+            if a.img_tiled:
+                assert a.img_rowtab, '--img-tiled needs --img-rowtab'
+                isz = (((img_w + 31) // 32) * ((img_h + 31) // 32) * 4096 + 0x3fff) & ~0x3fff
             assert 1 <= img_w and 1 <= img_h, 'image size must be positive'
             assert isz <= 0x4000000, 'image BO too large: %#x' % isz
             assert (IMG & 0xffffffff) + isz <= 0x100000000, \
                 'image BO would carry out of the base register low word'
-            img = U.BO(dev, vm, IMG, isz)
+            iflags = U.BO_ALLOW_CPU_USERSPACE_ACCESS if a.img_cached else None
+            img = SplitBO(dev, vm, IMG, isz, flags=iflags) if isz > 0x100000 or a.img_cached else U.BO(dev, vm, IMG, isz)
         else:
             img = U.BO(dev, vm, IMG, 0x100000)
             isz = 0x100000
@@ -776,12 +828,25 @@ def main():
                 assert (IMG & 0xffffffff) + (H - 1) * W * 4 + 4 <= 0x100000000, \
                     'row table would carry out of the base low word'
                 assert W <= 0x10000, 'the row index is x, so W must fit 16 bits'
+                TX = (W + 31) // 32
                 for y in range(H):
-                    struct.pack_into('<I', buf.map, 0x58000 + 4 * y,
-                                     (IMG + y * W * 4) & 0xffffffff)
+                    if a.img_tiled:
+                        # 32x32 tiles, 4 KiB each, tile-row major: row y's base
+                        # inside its tile row (draw71: keep each tile in one page)
+                        rb = IMG + (y >> 5) * TX * 4096 + (y & 31) * 128
+                    else:
+                        rb = IMG + (y % (a.rowtab_mod or H)) * W * 4
+                    struct.pack_into('<I', buf.map, 0x58000 + 4 * y, rb & 0xffffffff)
+                if a.img_tiled:
+                    assert ((W - 1) >> 5) * 1024 + 31 < 0x10000 and 0x5c000 + 4 * W <= 0x70000, 'x table'
+                    for x in range(W):
+                        struct.pack_into('<I', buf.map, 0x5c000 + 4 * x, (x >> 5) * 1024 + (x & 31))
                 k += A.addr(4, base + 0x58000) + A.wait(4)
-                k += A.load32(6, 4, 1) + A.wait(8)      # r6 = table[y]
+                k += A.load32(6, 4, 1) + A.wait(a.rowtab_wait)      # r6 = table[y]
                 k += A.mov(7, IMG >> 32) + A.wait(4)    # constant high word
+                if a.img_tiled:
+                    k += A.mov(4, (base + 0x5c000) & 0xffffffff) + A.wait(4)
+                    k += A.load32(2, 4, 0) + A.wait(a.rowtab_wait)  # r2 = xtab[x]
             else:
                 # idx = y * W + x (W a power of two: pure doubling)
                 k += A.iadd(2, 1, 1) + A.wait(4)
@@ -789,7 +854,7 @@ def main():
                     k += A.iadd(2, 2, 2) + A.wait(4)
                 k += A.iadd(2, 2, 0) + A.wait(4)
             if use_rowtab:
-                k += A.store32(3, 6, 0) + A.wait(4)     # index = r0 = x
+                k += A.store32(3, 6, 2 if a.img_tiled else 0) + A.wait(4)     # index = x (tiled: xtab[x])
                 print('image-rowtab: %dx%d at %#x (%#x B), row table at buf+%#x, '
                       'x = sr%d, y = sr%d, index = x (< %d), base = table[y]'
                       % (W, H, IMG, isz, 0x58000, XS, YS, W), flush=True)
@@ -1118,13 +1183,32 @@ def main():
                 w = struct.unpack_from('<1024I', img.map, i * 0x10000)
                 hit = [(j, x) for j, x in enumerate(w) if x != 0xdeadbeef]
                 print('FS sr%d: %d px; %s' % (sr, len(hit), ' '.join('%d:%#x' % h for h in hit[:6] + hit[len(hit) // 2:len(hit) // 2 + 3] + hit[-3:])), flush=True)
+        if a.img_rowtab and img_h and not a.img_tiled:
+            got = struct.unpack_from('<%dI' % img_h, buf.map, 0x58000)
+            bad = [y for y in range(img_h) if got[y] != (IMG + (y % (a.rowtab_mod or img_h)) * img_w * 4) & 0xffffffff]
+            print('row table after job: %d of %d entries changed%s' % (len(bad), img_h,
+                  '; first ' + ' '.join('%d:%#x' % (y, got[y]) for y in bad[:6]) if bad else ''), flush=True)
         if a.frag_prog in (4, 5):
             npix = img_w * img_h
-            w = struct.unpack_from('<%dI' % npix, img.map, 0)
+            if a.img_tiled:
+                TX = (img_w + 31) // 32
+                raw = img.map[:((img_h + 31) // 32) * TX * 4096]
+                lin = bytearray(npix * 4)
+                for y in range(img_h):
+                    for tx in range(TX):
+                        x0 = tx * 32
+                        n = min(32, img_w - x0)
+                        o = (((y >> 5) * TX + tx) * 1024 + (y & 31) * 32) * 4
+                        lin[(y * img_w + x0) * 4:(y * img_w + x0 + n) * 4] = raw[o:o + n * 4]
+                imgbytes = bytes(lin)
+                print('image: de-tiled %dx%d from 32x32 tiles' % (img_w, img_h), flush=True)
+            else:
+                imgbytes = img.map[:npix * 4]
+            w = struct.unpack_from('<%dI' % npix, imgbytes, 0)
             hit = [j for j, x in enumerate(w) if x != 0xdeadbeef]
             print('image: %d pixels written; first %s last %s' % (len(hit), ' '.join('%d:%#x' % (j, w[j]) for j in hit[:3]), ' '.join('%d:%#x' % (j, w[j]) for j in hit[-3:])), flush=True)
             if a.img_out:
-                open(a.img_out, 'wb').write(bytes(img.map[:npix * 4]))
+                open(a.img_out, 'wb').write(bytes(imgbytes))
         if a.frag_prog == 2:
             for nm, off in (('FS A[sr0] = sr1+0x20', 0xf4000), ('FS B[sr1] = sr0+0x20', 0xf8000), ('FS lin_id', 0xfc000)):
                 w = struct.unpack_from('<1024I', buf.map, off)

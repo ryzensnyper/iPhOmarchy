@@ -1,3 +1,11 @@
+**STATUS 2026-12-06 (device, draw64–76): T1/T2 pass (row table:
+10 506 / 20 808 px; a loaded base works). T3 is blocked by a GPU MMU
+level-1 fault on valid addresses once a heavy job stores across more than
+~16–32 pages (not the load, the VA, the split, the tiling or the cache
+flag). T4/T5/T6: the EOT stores (needs `A.end`; r1 index ok) and reads its
+SRs (3 3 0 0 32 32 1 0 32 32 1 0). See the KB "Handback-11 tests
+(draw64–76)".**
+
 **STATUS 2026-12-06 (eleventh offline round, no device access).** The KB
 section is "Full-screen image and the EOT path, second try (offline,
 2026-12-06, eleventh session)" in `kb/A11-GPU-G10P-RENDER.md` (cited as

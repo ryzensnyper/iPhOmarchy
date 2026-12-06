@@ -72,9 +72,8 @@ def heaps(dev):
 
 
 class BO:
-    def __init__(self, dev, vm, addr, size):
-        r = dev.ioctl(CREATE_BO, struct.pack('<QIIQ', size, 0, 0,
-                                             BO_ALLOW_CPU_USERSPACE_ACCESS | BO_BYPASS_DEVICE_CACHE))
+    def __init__(self, dev, vm, addr, size, flags=BO_ALLOW_CPU_USERSPACE_ACCESS | BO_BYPASS_DEVICE_CACHE):
+        r = dev.ioctl(CREATE_BO, struct.pack('<QIIQ', size, 0, 0, flags))
         self.handle = struct.unpack_from('<I', r, 8)[0]
         r = dev.ioctl(GET_BO_MMAP_OFFSET, struct.pack('<IIQ', self.handle, 0, 0))
         off = struct.unpack_from('<Q', r, 8)[0]
