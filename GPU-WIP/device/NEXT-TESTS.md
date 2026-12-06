@@ -1,3 +1,15 @@
+**STATUS 2026-12-06 (device, Phase 3 kernel UAPI render): PHASE 3 KERNEL
+RENDER SUBMISSION COMPLETE — clean upstream `DRM_PVR_JOB_TYPE_GEOMETRY` +
+`DRM_PVR_JOB_TYPE_FRAGMENT` implemented on `pr/t8015-gpu-render` (3 commits
+from `666a4bdb06b5`, zero DEBUG hacks, zero warnings) and proven on the live
+iPhone 8 Plus (`7.3.0-rc1-orchard-apple-16k`) via pure standard UAPI
+(`device/g10p-render.py`, no debugfs, no `--pre-flush`, no `--post-compute`):
+256×256 RGB triangle 265/265 consecutive frames (530 jobs across `R_CMDRING`,
+work-ring, token `0xff->0x100`, `frag_retired`, and event-ring wraparound,
+2.7–3.0 ms/frame, 20 808 px/frame, 0 bad alpha), 1080×1920 full-screen 3/3
+frames (3.3 ms/frame, 663 552 px/frame), compute interop 4096/4096 ok, 0
+faults, clean `rmmod 0`. Next: Mesa G10P bring-up and OrchardLinux PR.**
+
 **STATUS 2026-12-06 (device, draw80–90): PHASE 2.3 COMPLETE — full-screen
 1080×1920 hardware PBE output (draw80: 663 552 px `0xff4080ff`), hardware
 linear & perspective varyings (`iter` `0x11` + `iterproj` `0x51`, draw82:

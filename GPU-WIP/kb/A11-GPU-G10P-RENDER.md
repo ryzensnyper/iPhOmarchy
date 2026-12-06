@@ -3739,6 +3739,58 @@ checks ok).
 **Phase 2.3 complete:** full-screen 1080×1920 rendering, hardware PBE colour
 output (`0x31` + `USC Texture 0x17`), hardware linear (`0x11`) and perspective
 (`0x51`) varyings, and cross-stage on-chip tilebuffer `st_tile`/`ld_tile`
-(`0x09`/`0x79`) are all device-proven with zero faults. Ready for **Phase 3**
-(clean upstream kernel render-job submission `DRM_PVR_JOB_TYPE_GEOMETRY` +
-`DRM_PVR_JOB_TYPE_FRAGMENT` in `OrchardLinux/linux` and Mesa G10P/G11 hookup).
+(`0x09`/`0x79`) are all device-proven with zero faults.
+
+---
+
+## PHASE 3: CLEAN UPSTREAM KERNEL RENDER SUBMISSION (2026-12-06)
+
+Implemented the clean, non-DEBUG upstream kernel render path for Apple A11
+(`T8015` / `G10P`) on branch `pr/t8015-gpu-render` in
+`OrchardLinux/trees/pr-t8015-render` (branched from `666a4bdb06b5`, zero
+DEBUG commits):
+
+1. **`5f689fc0c9eb` — `drm/imagination: apple: Write shader stores out before fragment fences signal`**
+   - Extended `pvr_apple.wb_seq` to `wb_seq[APPLE_ENGINES]` so
+     `pvr_apple_t8015_write_out()` (`G10P_RGX_CACHE_CMD <- 0x40`) runs for
+     both compute and fragment completions (after both Finalize3D and
+     fragment retirement stamps land) before signalling fragment fences.
+2. **`8e9b37d5be7d` — `drm/imagination: apple: Add A11 (G10P) render stream definitions`**
+   - Added `PVR_STREAM_EXTHDR_TYPE_GEOM_G10P = 3U` /
+     `PVR_STREAM_EXTHDR_TYPE_FRAG_G10P = 3U`,
+     `struct pvr_apple_g10p_{geom,frag}_regs`, and
+     `pvr_apple_g10p_cmd_{geom,frag}_stream` in `pvr_stream_defs.c`.
+3. **`1b3ec232cfd6` — `drm/imagination: apple: Implement A11 (T8015) geometry and fragment jobs`**
+   - Replaced the A10-inherited G10P geometry/fragment placeholders in
+     `pvr_apple_g10p_layout.c` with the device-verified `HEAP_GEOM_FRAG`
+     layout (`StartTA 0x22` / `wait 0x801` / `FinalizeTA 0x23` + type-5
+     free-list bind object; `Start3D 0x24` / `wait 0x201` / `Finalize3D 0x25`).
+   - Fixed multi-job geometry command-ring indexing (`cidx = (2 * (seq - 1)) % 256`,
+     `WORK_HEAD = (cidx + 2) % 256`) and kept per-engine `R_CTX` persistent
+     across jobs (matching `HEAP_CTX_STATE` for compute).
+   - Wired `prepare_geom`, `prepare_frag`, `write_geom`, `write_frag`,
+     `frag_ring`, and `frag_retired` (`HEAP_STAMP + 0x24`) into
+     `pvr_apple_chip_t8015`, removing the compute-only `prepare_job` gate.
+
+### Device verification (`device/g10p-render.py` — pure UAPI, zero debugfs)
+
+Built `powervr.ko` out-of-tree against `7.3.0-rc1-orchard-apple-16k` with
+`clang-19` (zero warnings) and verified on the live iPhone 8 Plus (`D21`,
+`apple_perf_state=1`, 31.6–33.7 °C) using only standard `DRM_IOCTL_PVR_*`
+ioctls (`CREATE_VM_CONTEXT`, `CREATE_BO`, `VM_MAP`, `CREATE_FREE_LIST`,
+`CREATE_HWRT_DATASET`, `CREATE_CONTEXT(RENDER)`, `SUBMIT_JOBS([GEOM, FRAG])`,
+`SYNCOBJ_WAIT`) and immediate CPU framebuffer readback (no `--pre-flush`,
+no `--post-compute`):
+
+| test | result |
+|---|---|
+| `g10p-render.py --size 256,256 --count 1` | **8.0 ms**, **20 808 px**, `bad_a=0`, `BL=(250,2,4,255)` `BR=(2,250,4,255)` `TOP=(1,2,251,255)` `CTR=(85,86,85,255)`, `fault 0`, `rmmod 0` |
+| `g10p-render.py --size 256,256 --count 5` | **5/5 frames** (rotating RGB palettes), **2.8–3.0 ms/frame**, **20 808 px/frame**, `bad_a=0`, `fault 0` |
+| `g10p-render.py --size 1080,1920 --count 3` | **3/3 full-screen frames**, **3.3 ms/frame**, **663 552 px/frame**, `bad_a=0`, `CTR=(85,85,85,255)`, `fault 0` |
+| Compute interop (`g10p-uapi.py`) right after 8 renders | **2.8 ms**, **4096/4096 correct**, `0 wrong`, `0 stray`, `rmmod 0` |
+| `g10p-render.py --size 256,256 --count 135 --quiet` | **135/135 frames** (270 jobs across `R_CMDRING` + event-ring 256-entry wrap), avg geom 210 µs / frag 2.66 ms, `fault 0`, `rmmod 0` |
+| `g10p-render.py --size 256,256 --count 265 --quiet` | **265/265 frames** (530 jobs across 2× `R_CMDRING`, work-ring 0/1, scheduling token `0xff -> 0x100`, `frag_retired` low-byte, and 2× event-ring wraparound), avg geom 213 µs / frag 2.67 ms, `fault 0`, `rmmod 0`, battery steady 33.7 °C |
+
+**Phase 3 kernel render submission COMPLETE.** Next: Mesa G10P bring-up (porting
+the small G10P deltas onto `OrchardLinux/mesa` PR #44) and opening the clean
+OrchardLinux PR when ready.
