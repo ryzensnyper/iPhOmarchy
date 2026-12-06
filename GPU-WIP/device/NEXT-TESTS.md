@@ -1,3 +1,14 @@
+**STATUS 2026-12-06 (device, draw80–90): PHASE 2.3 COMPLETE — full-screen
+1080×1920 hardware PBE output (draw80: 663 552 px `0xff4080ff`), hardware
+linear & perspective varyings (`iter` `0x11` + `iterproj` `0x51`, draw82:
+1080×1920 RGB triangle 660 960 px, 0 bad alpha, displayed live in Firefox on
+the phone; draw83: 256×256 perspective 20 706 px), and cross-stage on-chip
+tilebuffer (`st_tile` `0x09` in BG → `wait_pix` `0x48` + `ld_tile` `0x79` in
+FS, draw90: 20 706 px exact `0x38043c00` U8NORM round-trip; plus EOT `a2767`
+`0x71` PBE flush verified on pixel 0 in draw86–87) are ALL device-proven with
+zero faults and zero hangs. Ready for Phase 3 (clean kernel render-job
+submission in `OrchardLinux/linux` and Mesa G10P bring-up).**
+
 **STATUS 2026-12-06 (device, draw79): Blocker 2 CRACKED — real hardware PBE
 colour output proven in both compute (2.8 ms, `0xff4080ff`) and fragment
 rendering (draw79: 256×256 `--frag-prog 6 --frag-hdr 0x12 --pre-flush`,

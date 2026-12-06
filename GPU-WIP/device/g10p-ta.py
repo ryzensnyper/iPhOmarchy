@@ -251,6 +251,12 @@ def make_parser():
     ap.add_argument('--rt', type=int, default=64, help='square render target size W (multiple of 32, default 64): scales PPP_SCREEN, TE_SCREEN, the region clip, the viewport and the line constants; the macrotile grid stays (A10: unchanged up to 512)')
     ap.add_argument('--img-out', default='', help='write the image BO (W x H 32-bit) to this file after the run')
     ap.add_argument('--frag-w3', type=lambda x: int(x, 0), default=None, help='with --frag-prog: fragment block word 3 (default ESL >> 32; G11: varying table USC address); -1 = a zeroed 0x40-byte table at code+0x2f00')
+    ap.add_argument('--frag-w4', type=lambda x: int(x, 0), default=0, help='with --frag-prog: fragment block word 4 (default 0; G11: CF binding count & 0x7f)')
+    ap.add_argument('--vs-rgb', action='store_true', help='with --vs0 3: also output per-vertex RGBA (slots 4..7: red/green/blue, alpha=1.0)')
+    ap.add_argument('--cf-mode', choices=('linear', 'persp', 'flat'), default='linear', help='with --frag-prog 7: CF binding & FS iter mode (default linear)')
+    ap.add_argument('--tib-fmt', choices=('i32', 'i16', 'u8norm'), default='i32', help='with --frag-prog 8: tilebuffer st_tile/ld_tile format (default i32)')
+    ap.add_argument('--eot-a2767', action='store_true', help='with --frag-prog 8: skip FS 0x31 write and test EOT a2767 (0x71) tilebuffer->PBE block writeback')
+    ap.add_argument('--bg-tib-clear', action='store_true', help='with --frag-prog 8: BG shader clears tilebuffer via st_tile (0x09), FS only reads via ld_tile (0x79)')
     ap.add_argument('--vcounts', default='', help='with --ppp apple: emit the G11 varying-counts PPP block {0xC0000, counts_32, counts_16} before the VS token (e.g. 0,0)')
     ap.add_argument('--scissor', action='store_true', help='with --frag-bufs 4,5: write a full-target G11-style scissor entry {max_x,min_x,max_y,min_y} u16s at f64[4] (entry 0; 8-byte entries)')
     ap.add_argument('--frag-pres', type=lambda x: int(x, 0), default=0xc0, help='fragment block presence word (default 0xc0)')
@@ -360,7 +366,7 @@ def main():
                     fe = usc + 0x2800
                     w3 = fe >> 32 if a.frag_w3 is None else \
                         ((usc + 0x2f00) & 0xffffffff if a.frag_w3 == -1 else a.frag_w3)
-                    blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, w3, 0])
+                    blks.append([a.frag_pres, a.frag_hdr, (fe & 0xffffffc0) | 4 * 2, w3, a.frag_w4])
                 elif a.frag_blk:
                     fp, fw1, fo, fw4 = (int(x, 0) for x in a.frag_blk.split(','))
                     fa = base + fo if fo else 0
@@ -704,7 +710,24 @@ def main():
         k += A.addr(8, base + T + 0x1000) + A.wait(2) + A.load32(1, 8, 6) + A.wait(8)
         k += A.addr(8, base + T + 0x2000) + A.wait(2) + A.load32(0, 8, 6) + A.wait(8)
         k += A.mov(3, 0x3f800000) + A.wait(4)
-        k += struct.pack('<9H', 0x1901, 0x8043, 0x1101, 0x8040, 0x0901, 0x8041, 0x0181, 0x8042, 0x0108)
+        if a.vs_rgb:
+            rgb = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+            C = 0xe5000
+            buf.map[C:C + 0x3000] = bytes(0x3000)
+            for i in range(len(pos)):
+                cr, cg, cb = rgb[i % len(rgb)]
+                struct.pack_into('<f', buf.map, C + 4 * i, cr)
+                struct.pack_into('<f', buf.map, C + 0x1000 + 4 * i, cg)
+                struct.pack_into('<f', buf.map, C + 0x2000 + 4 * i, cb)
+            # slots 3,0,1,2 (xyzw, not last), then reuse r2,r1,r0,r3 for slots 4,5,6,7 (rgba, slot 7 last)
+            k += struct.pack('<8H', 0x1901, 0x8043, 0x1101, 0x8040, 0x0901, 0x8041, 0x0101, 0x8042)
+            k += A.addr(8, base + C) + A.wait(2) + A.load32(2, 8, 6) + A.wait(8)
+            k += A.addr(8, base + C + 0x1000) + A.wait(2) + A.load32(1, 8, 6) + A.wait(8)
+            k += A.addr(8, base + C + 0x2000) + A.wait(2) + A.load32(0, 8, 6) + A.wait(8)
+            k += A.mov(3, 0x3f800000) + A.wait(4)
+            k += struct.pack('<9H', 0x1101, 0x8044, 0x0901, 0x8045, 0x0101, 0x8046, 0x1981, 0x8047, 0x0108)
+        else:
+            k += struct.pack('<9H', 0x1901, 0x8043, 0x1101, 0x8040, 0x0901, 0x8041, 0x0181, 0x8042, 0x0108)
         code.map[0x1000:0x1000 + len(k)] = k
         ls = 0x1001f | (((usc + 0x1000) & 0xffffffff) >> 6) << 38
         ls = (ls & ~0xf0) | 2 << 4
@@ -730,12 +753,12 @@ def main():
     img_w = img_h = 0
     IMG = gen + a.img_base
     IMG_W = IMG_H = 0
-    if a.frag_prog in (3, 4, 5, 6) or a.eot_pbe is not None:
-        assert not a.img_big or a.frag_prog in (4, 6), '--img-big needs --frag-prog 4 or 6'
+    if a.frag_prog in (3, 4, 5, 6, 7, 8) or a.eot_pbe is not None:
+        assert not a.img_big or a.frag_prog in (4, 6, 7, 8), '--img-big needs --frag-prog 4, 6, 7, or 8'
         assert not a.pbe_desc or (a.frag_prog == 4 and a.ppp.strip("'\"").split(',')[0] == 'apple'), \
             '--pbe-desc needs --frag-prog 4 and --ppp apple'
-        assert a.frag_prog in (3, 4, 5, 6) or not a.img, '--img needs --frag-prog 4'
-        if a.frag_prog in (4, 6) and a.img_big:
+        assert a.frag_prog in (3, 4, 5, 6, 7, 8) or not a.img, '--img needs --frag-prog 4'
+        if a.frag_prog in (4, 6, 7, 8) and a.img_big:
             IMG_W, IMG_H, XS, YS = (int(x, 0) for x in (a.img_big.split(',') + ['80', '81'])[:4])
             img_w, img_h = IMG_W, IMG_H
             isz = (img_w * img_h * 4 + 0x3fff) & ~0x3fff   # 16 KiB pages on the D21 kernel (draw66: 0x7e9000 -> EINVAL)
@@ -768,8 +791,8 @@ def main():
             print('PBE image BO %dx%d at %#x (%#x B, descriptor VA %#x)'
                   % (img_w, img_h, IMG, isz, (base + 0xe0200) if a.pbe_capture else IMG), flush=True)
         FE, chunks = 0x2800, 2
-        if a.frag_prog == 6:
-            assert a.img_big, '--frag-prog 6 needs --img-big W,H'
+        if a.frag_prog in (6, 7, 8):
+            assert a.img_big, '--frag-prog %d needs --img-big W,H' % a.frag_prog
             W, H = img_w, img_h
             assert (W * 4) % 16 == 0, 'PBE linear stride must be a multiple of 16 B'
             pbe_w0 = (2 | (0 << 3) | (0x28 << 5) | (0 << 12)
@@ -780,12 +803,83 @@ def main():
             pbe_va = base + 0xe4000
             # image_write_block 2D (G10P a2877 / G11 0x31): data r4..r7 (R=8), coords r0:r1 (C=0), PBE slot T=0
             img_wr = struct.pack('<Q', 0x31 | (1 << 8) | (8 << 10) | (0x09 << 24) | (0xf << 44) | (2 << 48))
-            k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
-                 + A.mov(4, 0x3f800000) + A.mov(5, 0x3f000000)
-                 + A.mov(6, 0x3e800000) + A.mov(7, 0x3f800000)
-                 + img_wr + A.wait(4))
-            print('image-pbe: %dx%d RGBA8 UNORM at %#x (%#x B), PBE desc at %#x, FS 0x31 write'
-                  % (W, H, IMG, isz, pbe_va), flush=True)
+            if a.frag_prog == 8:
+                # Tilebuffer round-trip (st_tile -> clobber regs -> ld_tile -> PBE 0x31 or EOT a2767)
+                if a.tib_fmt == 'i32':
+                    # a4297 st_tile (0x09) / a4097 ld_tile (0x79 = 0x39|bit6), b49=1 (GPR32), fmt=2 (I32), r4..r7 (o0=8), mask=0xf, S=0xff
+                    st_op = struct.pack('<Q', 0x0002000000000009 | (2 << 7) | (8 << 10) | (0xf << 52) | (0xff << 56))
+                    ld_op = struct.pack('<Q', 0x0002000000000079 | (2 << 7) | (8 << 10) | (1 << 51) | (0xf << 52) | (0xff << 56))
+                    tib_ssz = 16
+                    k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                         + A.mov(4, 0x3f800000) + A.mov(5, 0x3f000000)
+                         + A.mov(6, 0x3e800000) + A.mov(7, 0x3f800000)
+                         + st_op + A.wait(8))
+                    if not a.eot_a2767:
+                        k += (A.mov(4, 0) + A.mov(5, 0) + A.mov(6, 0) + A.mov(7, 0)
+                              + ld_op + A.wait(8) + img_wr + A.wait(4))
+                elif a.tib_fmt == 'i16':
+                    # a4267 st_tile (0x09) / a4067 ld_tile (0x79 = 0x39|bit6), b49=0 (GPR16), fmt=1 (I16), r4l..r5h (o0=8), mask=0xf, S=0xff
+                    st_op = struct.pack('<Q', 0x0000000000000009 | (1 << 7) | (8 << 10) | (0xf << 52) | (0xff << 56))
+                    ld_op = struct.pack('<Q', 0x0000000000000079 | (1 << 7) | (8 << 10) | (1 << 51) | (0xf << 52) | (0xff << 56))
+                    tib_ssz = 8
+                    # store r4=0x38003c00, r5=0x3c003400 (F16 1.0, 0.5, 0.25, 1.0) into tib, clobber, load back, write raw u32 to buf/img
+                    k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                         + A.mov(4, 0x38003c00) + A.mov(5, 0x3c003400)
+                         + st_op + A.wait(8))
+                    if not a.eot_a2767:
+                        # wait_pix(0x8) = 0x00000848 between st_tile and ld_tile
+                        k += (struct.pack('<I', 0x00000848) + A.mov(4, 0) + A.mov(5, 0) + ld_op + A.wait(8)
+                              + A.iadd(2, 1, 1) + A.wait(4))
+                        for _ in range(W.bit_length() - 2):
+                            k += A.iadd(2, 2, 2) + A.wait(4)
+                        k += A.iadd(2, 2, 0) + A.addr(6, IMG) + A.wait(4) + A.store32(4, 6, 2) + A.wait(4)
+                else:
+                    # u8norm: a4267 st_tile (0x09) / a4067 ld_tile (0x79), b49=0 (GPR16), fmt=4 (U8NORM), r4l..r5h (o0=8), mask=0xf, S=0xff
+                    st_op = struct.pack('<Q', 0x0000000000000009 | (4 << 7) | (8 << 10) | (0xf << 52) | (0xff << 56))
+                    ld_op = struct.pack('<Q', 0x0000000000000079 | (4 << 7) | (8 << 10) | (1 << 51) | (0xf << 52) | (0xff << 56))
+                    tib_ssz = 8
+                    if a.bg_tib_clear:
+                        k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                             + struct.pack('<I', 0x00000848) + A.mov(4, 0) + A.mov(5, 0) + ld_op + A.wait(8)
+                             + A.iadd(2, 1, 1) + A.wait(4))
+                        for _ in range(W.bit_length() - 2):
+                            k += A.iadd(2, 2, 2) + A.wait(4)
+                        k += A.iadd(2, 2, 0) + A.addr(6, IMG) + A.wait(4) + A.store32(4, 6, 2) + A.wait(4)
+                    else:
+                        k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                             + A.mov(4, 0x38003c00) + A.mov(5, 0x3c003400)
+                             + st_op + A.wait(8))
+                        if not a.eot_a2767:
+                            k += (struct.pack('<I', 0x00000848) + A.mov(4, 0) + A.mov(5, 0) + ld_op + A.wait(8)
+                                  + A.iadd(2, 1, 1) + A.wait(4))
+                            for _ in range(W.bit_length() - 2):
+                                k += A.iadd(2, 2, 2) + A.wait(4)
+                            k += A.iadd(2, 2, 0) + A.addr(6, IMG) + A.wait(4) + A.store32(4, 6, 2) + A.wait(4)
+                print('tilebuffer(%s%s): %dx%d sample_size_B=%d, PBE at %#x'
+                      % (a.tib_fmt, '+eot_a2767' if a.eot_a2767 else '', W, H, tib_ssz, pbe_va), flush=True)
+            elif a.frag_prog == 7:
+                if a.cf_mode == 'linear':
+                    cf_words = (0x00000405, 0x0000010f)
+                    iter_op = struct.pack('<Q', 0x0000000080002211)  # a3770 iter 4ch r4..r7, cf0 (ch&3=0 -> 4ch)
+                elif a.cf_mode == 'persp':
+                    cf_words = (0x00000505, 0x0000000c, 0x0001011f)
+                    iter_op = struct.pack('<Q', 0x0000000080012251)  # a3866 iterproj 4ch r4..r7, cf1, W=cf0
+                else:
+                    cf_words = (0x00000405, 0x00000103)
+                    iter_op = struct.pack('<Q', 0x0000000080002291)  # a3956 ldcf 4ch r4..r7, cf0
+                struct.pack_into('<%dI' % len(cf_words), code.map, 0x2f00, *cf_words)
+                k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                     + iter_op + A.wait(8)
+                     + img_wr + A.wait(4))
+                print('image-pbe-var(%s): %dx%d RGBA8 UNORM at %#x, CF @code+0x2f00 (%s)'
+                      % (a.cf_mode, W, H, IMG, ' '.join('%08x' % x for x in cf_words)), flush=True)
+            else:
+                k = (A.get_sr(0, XS) + A.get_sr(1, YS) + A.wait(4)
+                     + A.mov(4, 0x3f800000) + A.mov(5, 0x3f000000)
+                     + A.mov(6, 0x3e800000) + A.mov(7, 0x3f800000)
+                     + img_wr + A.wait(4))
+                print('image-pbe: %dx%d RGBA8 UNORM at %#x (%#x B), PBE desc at %#x, FS 0x31 write'
+                      % (W, H, IMG, isz, pbe_va), flush=True)
         elif a.frag_prog == 3:
             FSR = [int(x, 0) for x in a.fs_sr.split(',') if x]
             assert 1 <= len(FSR) <= 16
@@ -917,7 +1011,37 @@ def main():
         code.map[FE + 0x40:FE + 0x40 + len(k)] = k
         ls = 0x1001f | (((usc + FE + 0x40) & 0xffffffff) >> 6) << 38
         ls = (ls & ~0xf0) | chunks << 4 | a.ls_or
-        if a.frag_prog == 6:
+        if a.frag_prog == 8:
+            # G11 agx_usc_shader_g11_frag: 32x32 tile (layout 47), tilebuffer size_B = tib_ssz * 1024
+            ls &= ~((1 << 8) | (((1 << 20) - 1) << 16))
+            size_B = tib_ssz * 1024
+            ls |= (1 << 8) | ((size_B // 256) << 16) | (47 << 26) | (((tib_ssz // 8) & 0xf) << 32)
+            usc_tex = 0x17 | (0 << 8) | (1 << 20) | (((base + 0xe4000) >> 2) << 26)
+            code.map[FE:FE + 18] = struct.pack('<QQH', usc_tex, ls, 0x0108)
+            if a.bg_tib_clear:
+                B2 = 0x3400
+                bk = A.mov(4, 0x38003c00) + A.mov(5, 0x3c003400) + st_op + A.wait(8) + A.end()
+                code.map[B2 + 0x40:B2 + 0x40 + len(bk)] = bk
+                bls = 0x1001f | (((usc + B2 + 0x40) & 0xffffffff) >> 6) << 38
+                bls = (bls & ~0xf0) | (2 << 4)
+                bls &= ~((1 << 8) | (((1 << 20) - 1) << 16))
+                bls |= (1 << 8) | ((size_B // 256) << 16) | (47 << 26) | (((tib_ssz // 8) & 0xf) << 32)
+                code.map[B2:B2 + 10] = struct.pack('<QH', bls, 0x0108)
+                f64[1:3] = [0xffff8002, ((usc + B2) & 0xffffffff) | 8]
+                print('BG tib clear: %d B at code+%#x, f64[1:3] = %#x %#x' % (len(bk), B2 + 0x40, f64[1], f64[2]), flush=True)
+            if a.eot_a2767:
+                # EOT ESL at code+0x3000: USC Texture 0x17 (PBE slot 0) + LoadShader (with tib layout) + a2767
+                E2 = 0x3000
+                ek = A.mov(9, 0) + A.wait(4) + bytes.fromhex('714900110074') + A.wait(8) + A.end()
+                code.map[E2 + 0x40:E2 + 0x40 + len(ek)] = ek
+                els = 0x1001f | (((usc + E2 + 0x40) & 0xffffffff) >> 6) << 38
+                els = (els & ~0xf0) | (2 << 4)
+                els &= ~((1 << 8) | (((1 << 20) - 1) << 16))
+                els |= (1 << 8) | ((size_B // 256) << 16) | (47 << 26) | (((tib_ssz // 8) & 0xf) << 32)
+                code.map[E2:E2 + 18] = struct.pack('<QQH', usc_tex, els, 0x0108)
+                f32[0:2] = [0x12, ((usc + E2) & 0xffffffff) | 8]
+                print('EOT a2767: %d B at code+%#x, f32[0:2] = %#x %#x' % (len(ek), E2 + 0x40, f32[0], f32[1]), flush=True)
+        elif a.frag_prog in (6, 7):
             usc_tex = 0x17 | (0 << 8) | (1 << 20) | (((base + 0xe4000) >> 2) << 26)
             code.map[FE:FE + 18] = struct.pack('<QQH', usc_tex, ls, 0x0108)
         else:
@@ -1221,7 +1345,7 @@ def main():
             bad = [y for y in range(img_h) if got[y] != (IMG + (y % (a.rowtab_mod or img_h)) * img_w * 4) & 0xffffffff]
             print('row table after job: %d of %d entries changed%s' % (len(bad), img_h,
                   '; first ' + ' '.join('%d:%#x' % (y, got[y]) for y in bad[:6]) if bad else ''), flush=True)
-        if a.frag_prog in (4, 5, 6):
+        if a.frag_prog in (4, 5, 6, 7, 8):
             npix = img_w * img_h
             if a.img_tiled:
                 TX = (img_w + 31) // 32

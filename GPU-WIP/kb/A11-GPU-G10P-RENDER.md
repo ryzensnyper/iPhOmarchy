@@ -3649,7 +3649,96 @@ resolved that immediately.
 
 Script change: opt-in `--frag-prog 6` in `device/g10p-ta.py` (dry-run proof
 against `5ecde8b`: **49 same, 0 intentional, 0 new, 0 unexplained**, all
-checks ok). Next (once battery cools below 36.5 °C): draw80 full-screen
-1080×1920 via hardware PBE (`--frag-prog 6`), then tilebuffer (`st_tile` /
-`ld_tile` / `a2767` EOT writeback) and varyings (`iter` `0x11` / `iterproj`
-`0x51` / `ldcf` `0x91`).
+checks ok).
+
+## Full-screen PBE, hardware varyings (RGB triangle), and on-chip tilebuffer (draw80–90, device, 2026-12-06)
+
+All 11 runs on the existing TAJ2 DEBUG module (`7.3.0-rc1-orchard-apple-16k`),
+zero GPU faults (`RGX 0x17040 = 0`), zero hangs, zero reboots, `rmmod 0` and
+32/32 post-run compute ok after every single run.
+
+### 1. Hardware varyings: `iter` (`0x11`) & `iterproj` (`0x51`) [device-proven: draw81–83]
+
+- **PPP fragment block (G10 presence `0xc0`)**: word 3 is the 32-bit USC
+  address of the CF binding table (4-byte aligned, matching the `0x3` low-bit
+  mask in the render emit) and word 4 is `cf.nr_bindings & 0x7f`. (Earlier
+  draw59 timed out because `--pbe-desc` overwrote word 4 with a PBE word,
+  telling the ISP to fetch a huge garbage binding count from USC offset 4.)
+- **CF binding table** (at `code+0x2f00`, `--frag-w3 -1`, identical to G11 /
+  G13 `agx_link_varyings_vs_fs`):
+  - 4-byte `CF binding header`: `nr_slots` (`1 + nr_user_indices`, slot 0 = W)
+    at 7:0, `nr_cf` at 15:8.
+  - 4-byte `CF binding` entries: `(components - 1)` at 1:0, `shade_model` at
+    4:2 (`3` = Linear, `7` = Perspective, `0` = Flat v0), `source` at 7:5
+    (`0` = Varying), `base_slot` at 15:8 (`0` = W, `1` = first user varying
+    corresponding to VS `st_var` slot 4), `base_cf` at 23:16.
+- **VS / PPP varying state**: `VDM_STATE` word 0 `0x48004000` (class `<= 8`
+  outputs), word 3 = `8` (`st_var` slots 0..3 = `xyzw`, slots 4..7 = `rgba`,
+  `last` bit `0x80` on slot 7 only); OUTSEL bit 16 (`0x10000`); varying-counts
+  block `{0xC0000, counts_32, counts_16}` where `counts_32 = smooth | (flat<<8)
+  | (linear<<16)`.
+- **G10P `iter` (`0x11`) / `iterproj` (`0x51`) / `ldcf` (`0x91`)** (8-byte form
+  with bit 31 set, center interpolation `interp = 0`):
+  - `channels` at bits 23:22 is **`channels & 3`** (`1->1`, `2->2`, `3->3`,
+    **`4->0`**; confirmed by draw81 vs draw82: `bits 23:22 = 3` only wrote 3
+    channels `r4..r6` and left `r7` uninitialized, whereas `bits 23:22 = 0`
+    wrote all 4 channels `r4..r7` with `bad_alpha = 0`).
+  - GPR32 destination `rN` is `2*N` at bits 15:10 (with bit 9 = 1 for GPR32);
+    `cf_I` at 21:16, `cf_J` (W) at 29:24 (for `0x51`).
+  - Verified 4-channel encodings: `iter` `r4..r7, cf0` = `0x0000000080002211`;
+    `iterproj` `r4..r7, cf1, W=cf0` = `0x0000000080012251`.
+
+### 2. Hardware on-chip tilebuffer: `st_tile` (`0x09`), `ld_tile` (`0x79`), `wait_pix` (`0x48`) & EOT `a2767` (`0x71`) [device-proven: draw84–90]
+
+- **LoadShader tilebuffer config** (matching G11 `agx_usc_shader_g11_frag`):
+  bit 8 = 1, `(size_B / 256) << 16`, `layout << 26` (`47` for 32×32 tiles),
+  `((sample_size_B / 8) & 0xf) << 32`; PPP fragment word 1 sets tilebuffer
+  write mask bits `0xffff8000` (`--frag-hdr 0xffff8012`); `f32[9]` (`0x11f70`)
+  = `4` (`8192 / 2048` for 8 B/px 32×32 tile).
+- **`st_tile` (`0x09`) & `ld_tile` (`0x79` = `0x39 | bit 6`)**: 8-byte layout
+  matches G11 `agx_pack.c` (format at 9:7: `1` = `I16`, `2` = `I32`, `4` =
+  `U8NORM`; register in 16-bit halves at 15:10; pixel byte offset at 23:20;
+  bit 49 = GPR32 vs GPR16; bit 51 = 1 on `ld_tile`; channel mask at 55:52;
+  immediate sample mask `0xff` at 63:56). Note: in `agx2-g10.json`, `0x39` has
+  bit 6 as an operand bit, so `0x39 | (1<<6) = 0x79` is G10P's `ld_tile`.
+- **Cross-stage tilebuffer handoff**: within a single FS invocation, `ld_tile`
+  reads the pre-draw tilebuffer SRAM (draw85/draw89); across stages, BG
+  `st_tile` (`0x09` `U8NORM`) writes on-chip tilebuffer SRAM and FS
+  `wait_pix(0x8)` (`0x00000848`) + `ld_tile` (`0x79` `U8NORM`) reads it back
+  with exact hardware `U8NORM` quantization (`1.0, 0.5 -> 0xff, 0x80 ->
+  0x3c00, 0x3804`, draw90).
+- **EOT `a2767` (`0x71`, 6 B)**: `71 49 00 51 00 74` (bit 30 = 1, PBE slot 0
+  via `USC Texture 0x17`, `r9l = 0`) flushes `st_tile` `U8NORM` tilebuffer
+  data out through PBE slot 0 (`0xff4080ff` at pixel 0, draw86–87), while
+  `71 49 00 11 00 74` (bit 30 = 0, draw88) uses a different format. With
+  `r9l = 0` only a 2×2 block at `(0,0)` is emitted; decoding `r9l` / full-tile
+  EOT block writeback is an optional future optimization (FS `0x31` PBE +
+  `st_tile`/`ld_tile` already matches Mesa G11 PR #44's full rendering model).
+
+### 3. Device runs (draw80–90)
+
+| # | test | result |
+|---|---|---|
+| draw80 | **1080×1920 full-screen PBE** (`--frag-prog 6 --frag-hdr 0x12 --img-big 1080,1920,80,81 --pre-flush`) | **663 552 px written**, all **`0xff4080ff`**, EOT 243 / BG 57, `RGX 0x17040 = 0`, post-render compute 2.8 ms |
+| draw81 | 256×256 RGB triangle (`--frag-prog 7 --cf-mode linear --vs-rgb --frag-w3 -1 --frag-w4 1 --vcounts 0x40000,0 --ppp apple,outsel=0x10000`, `iter` bits 23:22 = 3) | **20 706 px**, exact interpolated R/G/B corners (`253,1,1` / `1,253,1` / `1,1,253`) and centroid (`87,81,87`), uninitialized A (`r7`) — proved bits 23:22 = `channels & 3` (`3` = 3 ch, `0` = 4 ch) |
+| draw82 | **1080×1920 full-screen RGB triangle** (`--frag-prog 7 --cf-mode linear --vs-rgb`, fixed 4ch `iter` `0x80002211`, vertices `(0,0.8) R`, `(-0.85,-0.7) G`, `(0.85,-0.7) B`) | **660 960 px written**, **`bad_alpha = 0`**, bbox `(81,194)..(998,1631)`, exact corners `top(540,195)=0xff0000fe`, `botL(82,1631)=0xff00ff00`, `botR(997,1631)=0xffff0000`, centroid `(540,1152)=0xff555555` (`85,85,85,255`), EOT 245 / BG 51, 0 faults; converted to PNG and displayed live in Firefox on the phone |
+| draw83 | **256×256 perspective `iterproj` (`0x51`)** (`--frag-prog 7 --cf-mode persp --vcounts 4,0 --frag-w4 2`, CF0 = W, CF1 = RGBA, `0x80012251`) | **20 706 px written**, `first 6938:0xfffd0101 ... last 58852:0xff01fd01`, all `0xff` alpha, EOT 12 / BG 7, 0 faults |
+| draw84 | 256×256 `--frag-prog 8 --tib-fmt i16` (`ld_op` erroneously `0x09`) | 20 706 px all `0x0` (`0x09` is store-only) |
+| draw85 | 256×256 `--frag-prog 8 --tib-fmt i16` (`ld_op = 0x79`) | 20 706 px: `ld_tile` (`0x79`) overwrote zeroed `r4` with per-tile pre-draw tilebuffer SRAM (`0xd4140a48` / `0x2281a0a0`) |
+| draw86 | 256×256 `--frag-prog 8 --tib-fmt u8norm --eot-a2767` (FS `st_tile` only, EOT `714900510074`, `r9=0`) | **4 px at `(0,0)..(1,1)`**, pixel `0` = **`0xff4080ff`** — proved FS `st_tile` (`0x09` `U8NORM`) writes tilebuffer and EOT `a2767` (`0x71`) flushes tilebuffer to PBE slot 0 |
+| draw87 | Same as draw86 + `--f64 7=0xc000,8=0x10000000100` | Same 4 px (`0:0xff4080ff`) — `f64[7..8]` alone does not expand EOT block extent |
+| draw88 | Same as draw87 with `714900110074` (bit 30 = 0) | 4 px (`0:0x0 1:0xffff0000 ...`) — bit 30 selects `U8NORM` format in `a2767` |
+| draw89 | 256×256 `--frag-prog 8 --tib-fmt u8norm` (same-FS `st_tile` + `wait_pix` + `ld_tile`) | 20 706 px: `0x389d30e5` / `0x3a873834` (valid F16 `[0,1]` decoded from pre-draw `U8NORM` SRAM) |
+| draw90 | **256×256 BG → FS tilebuffer round-trip** (`--frag-prog 8 --tib-fmt u8norm --bg-tib-clear`: BG clears tilebuffer via `st_tile` `0x09`, FS reads via `wait_pix` `0x48` + `ld_tile` `0x79`, zero `st_tile` in FS) | **20 706 px written**, all **`0x38043c00`** = exact F16 `(1.0 = 255/255, 0.50195 = 128/255)` across every tile, `RGX 0x17040 = 0`, post-render compute 2.7 ms |
+
+Script changes: opt-in `--frag-w4`, `--vs-rgb`, `--cf-mode`, `--frag-prog 7|8`,
+`--tib-fmt`, `--eot-a2767`, `--bg-tib-clear` in `device/g10p-ta.py` (dry-run
+proof against `9bf5167`: **49 same, 0 intentional, 0 new, 0 unexplained**, all
+checks ok).
+
+**Phase 2.3 complete:** full-screen 1080×1920 rendering, hardware PBE colour
+output (`0x31` + `USC Texture 0x17`), hardware linear (`0x11`) and perspective
+(`0x51`) varyings, and cross-stage on-chip tilebuffer `st_tile`/`ld_tile`
+(`0x09`/`0x79`) are all device-proven with zero faults. Ready for **Phase 3**
+(clean upstream kernel render-job submission `DRM_PVR_JOB_TYPE_GEOMETRY` +
+`DRM_PVR_JOB_TYPE_FRAGMENT` in `OrchardLinux/linux` and Mesa G10P/G11 hookup).
