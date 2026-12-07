@@ -1,9 +1,31 @@
 # A11 (G10P) GPU — where we are and what's next
 
-*Updated 2026-12-04.* Read this first when resuming. How to run tests:
+*Updated 2026-12-07.* Read this first when resuming. How to run tests:
 [RUNBOOK.md](RUNBOOK.md). ISA: [kb/A11-GPU-G10P-ISA.md](kb/A11-GPU-G10P-ISA.md)
-(Addenda 13–20 = the device probes). The 2026-12-01 status is kept below as
+(Addenda 13–20 = the device probes). Earlier snapshots are kept below as
 history.
+
+## Where we are (2026-12-07)
+
+**Hardware OpenGL ES 3.2 and Honeykrisp Vulkan (Compute + Graphics) are running
+on the live iPhone 8 Plus (D21).** Mesa changes live locally on
+`OrchardLinux/mesa` branch `a11-g10p` (commit `b74c0fee`, not pushed) over
+Phase 3 `powervr.ko` (`pr/t8015-gpu-render` @ `1b3ec232cfd6`) on kernel
+`7.3.0-rc1-orchard-apple-16k`.
+
+| area | state |
+|---|---|
+| OpenGL ES 3.2 (`gles-probe /dev/dri/renderD128 256 256`) | **5/5 PASS** pixel-perfect (clear, RGB triangle 20,808/65,536 px, `sampler2D` quad, alpha blend, depth test), 0 faults/hangs |
+| Honeykrisp Vulkan Compute | **256/256 PASS** on SSBO read-modify-write (`data[i]=data[i]*3+7`, `bfeil`, `icmpsel`, `nr_gprs=24`, nested `if_icmp`) and `libagx_fill_uint4` (4,096 threads), 0 faults/hangs |
+| Honeykrisp Vulkan Graphics (`vk-probe --gfx --no-copy`) | **PASS** pixel-perfect (5,202/16,384 RGB smooth triangle px, exact match to GLES 3.2), 0 faults/hangs |
+| Key G10P compiler/backend fixes | `no_var` (`0x80000141`) before compute `stop`; full 32-bit `r0` exec-counter zeroing + RA reservation (`r0l`+`r0h`); G10P `device_store` (`u1=0, u4=5`); lazy FreeList/MList/WorkBO; `f->isp_oclqry_base = 0` (avoids G10P `regs64[6]` `va=0x1a00000000` fault) |
+
+### Remaining follow-ups (next session)
+
+1. **Vulkan Compute edge case (`vk-probe --comp`):** `if (i < 256) data[i] = data[i]*3 + 7` (where RA allocates `r8:r9` as the `device_load` base inside `if_icmp`) triggers `firmware event 1: 00000004 ... ffffffff` while moving the load before `if` (`r6:r7`) or removing the outer `if` (`r4:r5`) both pass 256/256.
+2. **Vulkan `vkCmdCopyImageToBuffer` (`vk-probe --gfx`):** compute copy job crashes firmware (`RTKit: Unknown crashlog section: 43737461`) after render pass; isolate whether it is the copy compute shader (texture read in CDM) or sync chaining in `agx_device_pvr.c`.
+3. **Orchard `gpu-probe` (`/usr/lib/orchard/gpu-probe /dev/dri/renderD128 /dev/dri/card0`):** initializes EGL on `Apple A11 (G10P 10)`, imports dmabuf renderbuffer (`GL_FRAMEBUFFER_COMPLETE`), draws with `GL_NO_ERROR`, but readback returns `0,0,0` (check dmabuf import stride/linear layout or sync).
+4. **KMSRO on `/dev/dri/card0` (`simple-framebuffer`):** `gbm_create_device` failed in `/run/mesa/lib` (check `simpledrm` KMSRO driver symlink / `LIBGL_DRIVERS_PATH`).
 
 ## Where we are (2026-12-04)
 
