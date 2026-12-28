@@ -1,0 +1,155 @@
+From 69d587c81bca6316b2b353f57660258adfe3793e Mon Sep 17 00:00:00 2001
+From: Dugs <dugahol@protonmail.com>
+Date: Sat, 26 Dec 2026 21:49:34 +1030
+Subject: [PATCH] arm64: dts: apple: t8015: lower passive thermal trips to 70C
+ and align critical to 105C
+
+On Apple A11 (T8015) phones (iPhone 8 / 8 Plus / X), the soc0..3-thermal
+and tcc0..2-thermal zones currently start passive throttling at 80C
+(15C hysteresis) with critical shutdown at 100C.
+
+Under sustained browsing plus a sudden all-core burst on a passively
+cooled handset, Monsoon P-cores at 2.304 GHz can push tcc2-thermal from
+80C past the 100C critical trip before step_wise finishes stepping down,
+causing an immediate hardware protection shutdown.
+
+Lower the passive trip point on all seven SoC/CPU thermal zones from
+80C (15C hysteresis) to 70C (5C hysteresis) and align the critical trip
+point to 105C (matching t8010.dtsi and s8003-ipad5.dtsi).
+
+Tested on iPhone 8 Plus (D21) with uncapped 2.304 GHz P-cores under a
+12-second 6-core 100% CPU burn: tcc2-thermal peaked at 72.1C and
+plateaued smoothly at 55.6-57.4C (tcc0 at 61.9-62.6C).
+
+Signed-off-by: Dugs <dugahol@protonmail.com>
+Assisted-by: LLM
+---
+ arch/arm64/boot/dts/apple/t8015.dtsi | 42 ++++++++++++++--------------
+ 1 file changed, 21 insertions(+), 21 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/apple/t8015.dtsi b/arch/arm64/boot/dts/apple/t8015.dtsi
+index ef7c200dc287..068c051bf11a 100644
+--- a/arch/arm64/boot/dts/apple/t8015.dtsi
++++ b/arch/arm64/boot/dts/apple/t8015.dtsi
+@@ -1364,13 +1364,13 @@ soc0-thermal {
+ 
+ 			trips {
+ 				soc0_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -1393,13 +1393,13 @@ soc1-thermal {
+ 
+ 			trips {
+ 				soc1_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -1422,13 +1422,13 @@ soc2-thermal {
+ 
+ 			trips {
+ 				soc2_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -1449,13 +1449,13 @@ soc3-thermal {
+ 
+ 			trips {
+ 				soc3_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -1476,13 +1476,13 @@ tcc0-thermal {
+ 
+ 			trips {
+ 				tcc0_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -1507,13 +1507,13 @@ tcc1-thermal {
+ 
+ 			trips {
+ 				tcc1_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -1536,13 +1536,13 @@ tcc2-thermal {
+ 
+ 			trips {
+ 				tcc2_passive: passive {
+-					temperature = <80000>;
+-					hysteresis = <15000>;
++					temperature = <70000>;
++					hysteresis = <5000>;
+ 					type = "passive";
+ 				};
+ 
+ 				critical {
+-					temperature = <100000>;
++					temperature = <105000>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+-- 
+2.56.1
+

@@ -1,0 +1,132 @@
+--- /home/tablet/.config/omarchy/plugins/io.github.simonschubert.omaracle/voice.py.bak-before-fast	2026-12-25 22:00:49.788828542 +1030
++++ /home/tablet/.config/omarchy/plugins/io.github.simonschubert.omaracle/voice.py	2026-12-26 21:08:15.058872832 +1030
+@@ -22,12 +22,13 @@
+ from pathlib import Path
+ 
+ import agents
++import makase_fast
+ import safe
+ 
+ RATE = 16000
+ CHUNK = 512
+ HOLD_S = 0.4
+-SILENCE_S = 1.8
++SILENCE_S = 0.9
+ NO_SPEECH_S = 8
+ LONGEST_S = 300
+ IDLE_STOP_S = 600
+@@ -275,7 +276,7 @@
+       settled = time.monotonic()
+     elif time.monotonic() - settled > 1:
+       return "", ""
+-    time.sleep(0.03)
++    time.sleep(0.015)
+   raise RuntimeError("superwhisper took too long")
+ 
+ 
+@@ -454,6 +455,9 @@
+     self.used = self.heard = time.monotonic()
+     self.told_silent = False
+     self.stopping = None
++    self.makase = makase_fast.MakaseFastPath()
++    self.makase_pending = {}
++    self.makase_seq = 0
+ 
+   def emit(self, event, **fields):
+     print(json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
+@@ -474,6 +478,7 @@
+       self.drop_transcription()
+       for recorder in list(self.ending):
+         end_process(recorder)
++      self.makase.close()
+       self.mouth.close()
+       if self.agent:
+         self.agent.finish()
+@@ -847,6 +852,8 @@
+       self.settle()
+       return
+     self.emit("you", text=text)
++    if not self.busy and self.try_makase(text):
++      return
+     if not self.agent or not self.busy:
+       name, folder = self.settings["agent"] or default_agent(), self.settings.folder()
+       trouble = agents.trouble(name) if name else "noagent"
+@@ -903,11 +910,78 @@
+         self.stopping = time.monotonic()
+       self.agent.interrupt()
+ 
++  def try_makase(self, text):
++    plan = self.makase.plan(text)
++    if not plan:
++      return False
++    kind = plan["kind"]
++    if kind in ("apply", "undo", "launch"):
++      self.busy = True
++      self.stirred()
++      self.settle()
++      threading.Thread(
++        target=self._run_makase,
++        args=(plan.get("id"), kind == "undo", plan.get("summary") or "Done.", plan.get("app")),
++        daemon=True,
++      ).start()
++      return True
++    if kind == "confirm":
++      self.makase_seq += 1
++      ask_id = f"makase-{self.makase_seq}"
++      self.makase_pending[ask_id] = plan
++      self.asks.append(ask_id)
++      self.emit("ask", id=ask_id, step=plan["summary"], detail=plan.get("detail") or "")
++      self.settle()
++      return True
++    return False
++
++  def _run_makase(self, plan_id, undo, fallback_summary, app=None):
++    ok, msg = self.makase.run_action(plan_id=plan_id, undo=undo, app=app)
++    if ok and (not msg or msg == "Done."):
++      msg = fallback_summary
++    self.events.put(("makase_done", ok, msg))
++
++  def on_makase_done(self, ok, msg):
++    self.busy = False
++    if ok:
++      reply = msg or "Done."
++      aloud = self.speaks()
++      if aloud and self.state not in ("listening", "transcribing"):
++        self.mouth.feed(reply, self.lang)
++        self.mouth.flush(self.lang)
++        if self.mouth.busy:
++          self.emit("speaking")
++      self.emit("text", text=reply, aloud=aloud)
++      self.emit("done")
++    else:
++      self.emit("error", what="agent", detail=msg[:400])
++    if self.state not in ("listening", "transcribing"):
++      self.settle()
++
+   def answer(self, ask, allow, instead=None):
+     if ask not in self.asks:
+       return
+     self.asks.remove(ask)
+     self.stirred()
++    if ask in self.makase_pending:
++      plan = self.makase_pending.pop(ask)
++      self.emit("unask", id=ask)
++      if allow:
++        self.busy = True
++        self.settle()
++        threading.Thread(
++          target=self._run_makase,
++          args=(plan.get("id"), False, plan.get("summary") or "Done."),
++          daemon=True,
++        ).start()
++      elif instead:
++        self.settle()
++        self.said(instead, None)
++      else:
++        self.emit("text", text="Cancelled.", aloud=False)
++        self.emit("done")
++        self.settle()
++      return
+     self.agent.answer(ask, allow, instead)
+     self.emit("unask", id=ask)
+     self.settle()

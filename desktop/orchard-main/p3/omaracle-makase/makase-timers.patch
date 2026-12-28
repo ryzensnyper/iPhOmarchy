@@ -1,0 +1,29 @@
+--- /home/tablet/.config/omarchy/plugins/io.github.itsthecsguy.makase/ui-ce31050b/Makase.qml.bak	2026-12-26 15:01:19.248736792 +1030
++++ /home/tablet/.config/omarchy/plugins/io.github.itsthecsguy.makase/ui-ce31050b/Makase.qml	2026-12-26 17:30:25.555123364 +1030
+@@ -494,7 +494,7 @@
+   // "Thinking" appears only if the answer is not back by then.
+   Timer {
+     id: busyTimer
+-    interval: 100
++    interval: 80
+     onTriggered: {
+       if (!root.waitingSession) return
+       root.phase = "busy"
+@@ -506,7 +506,7 @@
+   // `ask` to the session, which plans and changes nothing.
+   Timer {
+     id: previewTimer
+-    interval: 150
++    interval: 60
+     onTriggered: {
+       const text = input.text.trim()
+       if (!root.livePreview || !root.opened || root.sessionFailed || !sessionProc.running) return
+@@ -521,7 +521,7 @@
+   // request. The next key typed starts a new session.
+   Timer {
+     id: idleTimer
+-    interval: 60000
++    interval: 300000
+     onTriggered: {
+       if (sessionProc.running && !root.waitingSession) sessionProc.write(JSON.stringify({ op: "quit" }) + "\n")
+     }

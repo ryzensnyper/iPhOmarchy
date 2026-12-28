@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dugs <dugahol@protonmail.com>
+Date: Fri, 25 Dec 2026 19:20:00 +1030
+Subject: [PATCH] session-lock: do not unminimize minimized views on unlock
+
+When returning to the home screen via `labwc --home`, all open views are
+minimized while the overview holds the seat focus override, which can
+leave `server.active_view` pointing at a minimized view.
+
+On session lock, `handle_new_session_lock()` saved `server.active_view`
+unconditionally into `manager->last_active_view`, and on unlock
+`handle_lock_unlock()` passed it to `desktop_focus_view()`, which
+unminimized the background app and popped it back in front of the home
+screen.
+
+Ignore minimized views when saving and restoring `last_active_view`, so
+unlocking from the home screen keeps background apps minimized while
+unlocking from a visible app still restores it.
+
+Signed-off-by: Dugs <dugahol@protonmail.com>
+Assisted-by: LLM
+---
+ src/session-lock.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/session-lock.c b/src/session-lock.c
+index 1111111..2222222 100644
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -11,6 +11,7 @@
+ #include "node.h"
+ #include "output.h"
+ #include "overview.h"
++#include "view.h"
+ 
+ struct session_lock_output {
+ 	struct wlr_scene_tree *tree;
+@@ -277,7 +278,8 @@ handle_lock_unlock(struct wl_listener *listener, void *data)
+ 	session_lock_destroy(manager);
+ 	manager->locked = false;
+ 
+-	if (manager->last_active_view) {
++	if (manager->last_active_view
++			&& !manager->last_active_view->minimized) {
+ 		desktop_focus_view(manager->last_active_view, /* raise */ false);
+ 	} else {
+ 		desktop_focus_topmost_view();
+@@ -325,7 +327,10 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
+ 	assert(wl_list_empty(&manager->lock_outputs));
+ 
+ 	/* Remember the focused view to restore it on unlock */
+-	manager->last_active_view = server.active_view;
++	manager->last_active_view =
++		(server.active_view && !server.active_view->minimized)
++		? server.active_view
++		: NULL;
+ 	seat_focus_surface(&server.seat, NULL);
+ 
+ 	struct output *output;
+-- 
+2.47.0

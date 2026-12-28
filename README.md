@@ -21,21 +21,22 @@ tooling behind them. Fixes go to Orchard as pull requests (kernel work to
 | Omarchy-A desktop (labwc, greetd, lock-screen PIN) | ✅ v0.3.6 | [desktop/orchard-main](desktop/orchard-main/) |
 | CPUs and frequency scaling, NVMe storage, RTC, watchdog, reboot | ✅ | Orchard `main` |
 | USB networking and SSH | ✅ | Orchard `main` |
-| Display (boot framebuffer 1080×1920) and brightness | ✅ no GPU acceleration; colours were washed out (the 10-bit framebuffer is linear extended-range, as on the XR), fixed in [OrchardLinux/linux#39](https://github.com/OrchardLinux/linux/pull/39) | Orchard `main` |
-| Touch: multitouch with pressure and palm rejection, shared `apple_z2` driver | ✅ in Orchard `main` | [docs/touch-bringup.md](docs/touch-bringup.md) |
-| Power button | ✅ | Orchard `main` |
+| Display (`apple-adbe-h10p` 1080×1920) and brightness | ✅ hardware-accelerated KMS + GPU composition; colour fixed in [OrchardLinux/linux#39](https://github.com/OrchardLinux/linux/pull/39) | Orchard `main` |
+| GPU (Apple G10P / PowerVR) | ✅ Vulkan + Mesa GLES 3.2 working on desktop; PRIME mmap fix in [OrchardLinux/linux#625](https://github.com/OrchardLinux/linux/pull/625) | [GPU-WIP/](GPU-WIP/), [docs/gpu-wip.md](docs/gpu-wip.md) |
+| Video decode (VXD H.264) | ✅ working with firmware recipe ([OrchardLinux/linux#657](https://github.com/OrchardLinux/linux/pull/657), [OrchardLinux/orchard#1066](https://github.com/OrchardLinux/orchard/pull/1066)) | Orchard PRs |
+| Touch: multitouch with pressure and palm rejection, shared `apple_z2` driver | ✅ in Orchard `main`; dark-screen touch grab fix prevents ghost PIN input | [docs/touch-bringup.md](docs/touch-bringup.md), [patches/desktop-polish/](patches/desktop-polish/) |
+| Power button & Home button + Taptic Engine | ✅ Home press/double-press task switcher + direct `evdev` `xr-taptic-engine` haptics | Orchard `main`, [desktop/orchard-main/p3/](desktop/orchard-main/p3/) |
 | Wi-Fi (BCM4357 over PCIe) | ✅ | Orchard `main` ([#251](https://github.com/OrchardLinux/orchard/pull/251), [#252](https://github.com/OrchardLinux/orchard/pull/252)) |
-| Suspend/resume (s2idle, wake on the side button) | ✅ screen back in 0.3 s, touch about 8 s later | Orchard `main` ([#253](https://github.com/OrchardLinux/orchard/pull/253)); side-button wake on the installed system: [desktop/orchard-main](desktop/orchard-main/) |
+| Suspend/resume (`s2idle`) & thermals | ✅ ~15.4h standby (81% battery health) with `a11-cpufreq-sleep`; 70°C thermal guard ([OrchardLinux/linux#673](https://github.com/OrchardLinux/linux/pull/673)) | [desktop/orchard-main/p3/](desktop/orchard-main/p3/), [patches/desktop-polish/](patches/desktop-polish/) |
 | Always-On Processor (AOP) | ✅ firmware (from the IPSW, through the recipe) boots and serves the motion sensors and compass | Orchard `main` ([#260](https://github.com/OrchardLinux/orchard/pull/260), [#254](https://github.com/OrchardLinux/orchard/pull/254)) |
-| Touch ID sensor | ⚠️ identified and switched off at boot; not usable | Orchard `main` ([#257](https://github.com/OrchardLinux/orchard/pull/257)) |
-| Home button | ❌ parked: needs the Secure Enclave (see below) | notes: [patches/d21-wifi-suspend-aop](patches/d21-wifi-suspend-aop/) |
-| Battery and charger (level, status, voltage, temperature, health, cycle count) | ✅ `macsmc-power`; the charge-now and energy-now readings came out byte-swapped on this SMC, fixed in [#259](https://github.com/OrchardLinux/orchard/pull/259) | Orchard `main` |
+| Touch ID sensor | ⚠️ switched off at boot; fingerprint auth parked (needs Secure Enclave) | Orchard `main` ([#257](https://github.com/OrchardLinux/orchard/pull/257)) |
+| Battery and charger (level, status, voltage, temperature, health, cycle count) | ✅ `macsmc-power`; byte-swap fixed in [#259](https://github.com/OrchardLinux/orchard/pull/259) | Orchard `main` |
 | Volume buttons and ring/silent switch | ✅ `KEY_VOLUMEUP`/`KEY_VOLUMEDOWN`; the ring switch reports `KEY_MUTE` | Orchard `main` |
-| Motion sensors (accelerometer, gyro, barometer) | ✅ factory calibration and mount matrices; the desktop rotates with the phone | Orchard `main` ([#260](https://github.com/OrchardLinux/orchard/pull/260)) |
+| Motion sensors (accelerometer, gyro, barometer) | ✅ factory calibration and mount matrices; desktop & task switcher rotate cleanly | Orchard `main` ([#260](https://github.com/OrchardLinux/orchard/pull/260)), [patches/desktop-polish/](patches/desktop-polish/) |
 | Compass (magnetometer) | ✅ reads the field in µT on the device's axes, with the factory calibration from the ADT; no heading on the desktop yet (iio-sensor-proxy only takes HID compasses) | Orchard `main` ([#261](https://github.com/OrchardLinux/orchard/pull/261)) |
-| Bluetooth (BCM4357, UART) | ✅ an Xbox controller pairs from the Bluetooth panel, reconnects by itself, and every button, stick and trigger works (the kernel now completes the short report descriptor this controller sometimes sends); audio and rumble not tested yet | in review: kernel [OrchardLinux/linux#14](https://github.com/OrchardLinux/linux/pull/14), recipe [#301](https://github.com/OrchardLinux/orchard/pull/301) |
-| Audio (codec, speaker amps, AOP microphone) | ❌ | queued |
-| GPU (G10P) | ⚠️ in progress: null compute jobs run and the GPU reads compute dispatch records; no working shader or drawing yet | [GPU-WIP/](GPU-WIP/), [docs/gpu-wip.md](docs/gpu-wip.md) |
+| Bluetooth (BCM4357, UART) | ✅ pairing & controllers working | Orchard `main` |
+| Audio (speakers, mic) & voice control | ✅ speakers/mic working; Omaracle + Makase fast-path (~2–140 ms) | [desktop/orchard-main/p3/omaracle-makase/](desktop/orchard-main/p3/omaracle-makase/) |
+| On-screen keyboard (autocomplete + adaptive emoji) | ✅ opt-in toggles in Settings → Keyboard + Wayland IME UTF-8 emoji fix | [OrchardLinux/omarchy-a#592](https://github.com/OrchardLinux/omarchy-a/pull/592) |
 | Cameras, cellular, NFC | ❌ not started | |
 
 ### Touch ID and the Home button
@@ -60,7 +61,10 @@ runs.
   with `orchard build` hands over to Omarchy-A on `nvme0n1p3`. Also how to install a new
   Omarchy-A release into `p3`, and the suspend/resume changes for the installed system
   (`p3/`).
-- [`patches/`](patches/): kernel patches.
+- [`patches/`](patches/): kernel and desktop patches.
+  - [`desktop-polish/`](patches/desktop-polish/): current D21 desktop/compositor/power/thermal
+    patches (`labwc` overview orientation & lock-screen minimize fixes, `omarchy-powerd`
+    dark-screen touch grab, A11 70°C thermal trips).
   - [`d21-wifi-suspend-aop/`](patches/d21-wifi-suspend-aop/): the bring-up notes and
     patches for DART, Wi-Fi, background touch resume and the AOP. All of it is in Orchard
     `main` now; kept for reference.

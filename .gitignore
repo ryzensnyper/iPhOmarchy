@@ -12,3 +12,5 @@ Pongo.bin
 
 # OS noise
 .DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,32 @@
+#!/bin/sh
+# A11 (T8015) s2idle power optimizer (Option A - rock-solid):
+# - pre:  drop all CPUs to 300 MHz and power off cpu5, cpu3, cpu2, cpu1.
+#         Keep cpu0 (E-cluster) and cpu4 (P-cluster) online so neither cpufreq
+#         policy is ever torn down (avoids thermal get_state_freq() NULL deref).
+# - post: boost cpu0/cpu4 immediately, bring cpu1,2,3,5 online synchronously,
+#         and restore full 1.572 / 2.304 GHz limits.
+case "$1" in
+    pre)
+        for c in 0 1 2 3 4 5; do
+            f="/sys/devices/system/cpu/cpu${c}/cpufreq/scaling_max_freq"
+            [ -w "$f" ] && echo 300000 > "$f" 2>/dev/null || true
+        done
+        for c in 5 3 2 1; do
+            o="/sys/devices/system/cpu/cpu${c}/online"
+            [ -w "$o" ] && echo 0 > "$o" 2>/dev/null || true
+        done
+        ;;
+    post)
+        echo 1572000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null || true
+        echo 2304000 > /sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq 2>/dev/null || true
+        for c in 1 2 3 5; do
+            o="/sys/devices/system/cpu/cpu${c}/online"
+            [ -w "$o" ] && echo 1 > "$o" 2>/dev/null || true
+        done
+        for c in 1 2 3; do
+            f="/sys/devices/system/cpu/cpu${c}/cpufreq/scaling_max_freq"
+            [ -w "$f" ] && echo 1572000 > "$f" 2>/dev/null || true
+        done
+        echo 2304000 > /sys/devices/system/cpu/cpu5/cpufreq/scaling_max_freq 2>/dev/null || true
+        ;;
+esac

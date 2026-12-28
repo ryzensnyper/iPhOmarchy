@@ -1,0 +1,11 @@
+[Unit]
+Description=A11 thermal guard (70C passive trip)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/a11-thermal-guard.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

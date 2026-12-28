@@ -1,0 +1,171 @@
+diff --git a/include/view.h b/include/view.h
+index 188da24..001c8f6 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -246,6 +246,14 @@ struct view {
+ 	uint32_t pending_configure_serial;
+ 	struct wl_event_source *pending_configure_timeout;
+ 
++	/*
++	 * Bounded frame-done sync for minimized views whose size was just
++	 * reconfigured (e.g. output rotation while hidden), so they commit
++	 * a buffer in the new orientation for overview previews and unminimize.
++	 */
++	int minimized_sync_from_w, minimized_sync_from_h;
++	double minimized_sync_until;
++
+ 	struct ssd *ssd;
+ 	struct resize_indicator {
+ 		int width, height;
+diff --git a/src/output.c b/src/output.c
+index b18f835..1a0aff6 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -480,7 +480,8 @@ rotation_tick(struct output *output)
+ 	bool ready = !locked || session_lock_output_drawn(output);
+ 	struct view *view;
+ 	wl_list_for_each(view, &server.views, link) {
+-		if (!locked && view->mapped && view->output == output && view->pending_configure_serial) {
++		if (!locked && view->mapped && !view->minimized
++				&& view->output == output && view->pending_configure_serial) {
+ 			ready = false;
+ 		}
+ 	}
+@@ -1056,6 +1057,48 @@ output_arm_idle_release(struct output *output)
+ 	wl_event_source_timer_update(output->idle_release_timer, IDLE_RELEASE_MS);
+ }
+ 
++static void
++send_minimized_frame_done(struct wlr_surface *surface, int sx, int sy, void *data)
++{
++	wlr_surface_send_frame_done(surface, data);
++}
++
++/*
++ * Minimized views have their scene trees disabled, so they receive no
++ * wl_surface.frame callbacks from wlr_scene_output_send_frame_done(). When
++ * an output rotates while a view is minimized, drive frame callbacks briefly
++ * until the client commits its new orientation size (or the deadline expires),
++ * so overview previews and unminimize already have the current orientation.
++ */
++static void
++output_tick_minimized_sync(struct output *output, struct timespec *now)
++{
++	if (overview_active()) {
++		return;
++	}
++	bool locked = rotation_locked();
++	double now_sec = now->tv_sec + now->tv_nsec / 1e9;
++	bool pending = false;
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->minimized_sync_until <= 0 || view->output != output) {
++			continue;
++		}
++		if (locked || !view->mapped || !view->minimized || !view->surface
++				|| now_sec >= view->minimized_sync_until
++				|| view->current.width != view->minimized_sync_from_w
++				|| view->current.height != view->minimized_sync_from_h) {
++			view->minimized_sync_until = 0;
++			continue;
++		}
++		wlr_surface_for_each_surface(view->surface, send_minimized_frame_done, now);
++		pending = true;
++	}
++	if (pending) {
++		wlr_output_schedule_frame(output->wlr_output);
++	}
++}
++
+ static void
+ handle_output_frame(struct wl_listener *listener, void *data)
+ {
+@@ -1107,6 +1150,7 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	struct timespec now = { 0 };
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+ 	wlr_scene_output_send_frame_done(output->scene_output, &now);
++	output_tick_minimized_sync(output, &now);
+ }
+ 
+ static void
+diff --git a/src/overview.c b/src/overview.c
+index 9839e9d..2383cdd 100644
+--- a/src/overview.c
++++ b/src/overview.c
+@@ -912,6 +912,7 @@ card_measure(struct card *card)
+ 		part->fh = (double)geo.height / box.height;
+ 		part->view_width = geo.width;
+ 		part->view_height = geo.height;
++		part->snapshot_width = 0;
+ 		part->dirty = true;
+ 	}
+ }
+@@ -1736,6 +1737,10 @@ begin(struct output *output, bool keyboard, enum state state)
+ 		if (!view_wanted(view) || card_of(view, NULL)) {
+ 			continue;
+ 		}
++		if (view->minimized && !view_is_floating(view)
++				&& output_is_usable(view->output)) {
++			view_adjust_for_layout_change(view);
++		}
+ 		struct view *partner = NULL, *other;
+ 		if (view_snapped(view)) {
+ 			for_each_overview_view(other) {
+@@ -2090,11 +2095,11 @@ overview_tick(struct output *output)
+ 		changed = true;
+ 	}
+ 	/* And its windows take their new size (taller once the keyboard is
+-	 * gone): their cards take the new shape. */
++	 * gone, or turned while minimised): their cards take the new shape. */
+ 	if (ov.state != CLOSING && !ov.homing) {
+ 		struct card *each;
+ 		wl_list_for_each(each, &ov.cards, link) {
+-			if (each->closing || each->minimized) {
++			if (each->closing) {
+ 				continue;
+ 			}
+ 			struct wlr_box extents = card_extents(each);
+@@ -2106,7 +2111,13 @@ overview_tick(struct output *output)
+ 		}
+ 	}
+ 	if (changed) {
++		int focused = ov.row ? row_index_at(ov.scroll_target) : -1;
+ 		relayout(/*snap*/ false);
++		if (ov.row && focused >= 0
++				&& !(ov.press.down && ov.press.drag == DRAG_SCROLL)) {
++			ov.scroll_target = row_scroll_for(focused);
++			update_dots();
++		}
+ 	}
+ 	double time = now();
+ 	double dt = clamp(time - ov.last_tick, 0, 0.1);
+diff --git a/src/view.c b/src/view.c
+index 787578c..dd9e7ba 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -2,6 +2,7 @@
+ #include "view.h"
+ #include <assert.h>
+ #include <strings.h>
++#include <time.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_keyboard_group.h>
+ #include <wlr/types/wlr_output_layout.h>
+@@ -1995,6 +1996,17 @@ view_adjust_for_layout_change(struct view *view)
+ 
+ 	if (!view_is_floating(view)) {
+ 		view_apply_special_geometry(view);
++		if (view->minimized && view->mapped && view->surface
++				&& output_is_usable(view->output)
++				&& (view->pending.width != view->current.width
++					|| view->pending.height != view->current.height)) {
++			struct timespec ts;
++			clock_gettime(CLOCK_MONOTONIC, &ts);
++			view->minimized_sync_from_w = view->current.width;
++			view->minimized_sync_from_h = view->current.height;
++			view->minimized_sync_until = ts.tv_sec + ts.tv_nsec / 1e9 + 1.5;
++			wlr_output_schedule_frame(view->output->wlr_output);
++		}
+ 	} else {
+ 		/* Ensure view is on-screen */
+ 		adjust_floating_geometry(view, &new_geo,

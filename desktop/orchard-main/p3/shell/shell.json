@@ -1,0 +1,77 @@
+{
+  "bar": {
+    "background": "opaque",
+    "layout": {
+      "center": [
+        {
+          "format": "h:mm AP",
+          "id": "omarchy.clock",
+          "narrow": "left"
+        }
+      ],
+      "centerBegin": [],
+      "centerEnd": [],
+      "left": [
+        {
+          "id": "omarchy.menu"
+        },
+        {
+          "id": "io.github.simonschubert.omaracle"
+        }
+      ],
+      "right": [
+        {
+          "id": "omarchy.indicators",
+          "items": [
+            "Dnd",
+            "StayAwake"
+          ]
+        },
+        {
+          "id": "omarchy.audio"
+        },
+        {
+          "id": "omarchy.bluetooth"
+        },
+        {
+          "id": "omarchy.network"
+        },
+        {
+          "id": "omarchy.power"
+        }
+      ],
+      "tray": [
+        {
+          "id": "superwhisper.panel"
+        }
+      ]
+    },
+    "position": "top"
+  },
+  "disabledPlugins": [
+    "omarchy.dock",
+    "omarchy.media",
+    "omarchy.remote-session",
+    "omarchy.reminders",
+    "omarchy.emojis",
+    "omarchy.clipboard"
+  ],
+  "home": {
+    "dock": [
+      "folio",
+      "foot",
+      "org.omarchy.settings",
+      "brave-browser"
+    ]
+  },
+  "idle": {
+    "lock": 300,
+    "screensaver": 0
+  },
+  "plugins": [
+    {
+      "id": "io.github.itsthecsguy.makase"
+    }
+  ],
+  "version": 1
+}

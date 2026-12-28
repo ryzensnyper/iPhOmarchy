@@ -1,0 +1,76 @@
+--- /usr/share/omarchy/shell/plugins/home/Home.qml.stock	2026-12-24 23:57:01.737132772 +1030
++++ /usr/share/omarchy/shell/plugins/home/Home.qml	2026-12-28 15:50:41.236477523 +1030
+@@ -425,8 +425,8 @@
+         interactive: !appMenu.open && dock.dragId === "" && !pullDown.active
+         snapMode: ListView.SnapOneItem
+         highlightRangeMode: ListView.StrictlyEnforceRange
+-        boundsBehavior: Flickable.StopAtBounds
+-        highlightMoveDuration: 250
++        boundsBehavior: Flickable.DragAndOvershootBounds
++        highlightMoveDuration: 220
+         // Every page kept built, so a swipe follows the finger from its
+         // first frame: built as they came into view, the next page's icons
+         // (images, shadowed labels) were made at the start of each swipe.
+@@ -720,7 +720,7 @@
+       smooth: true
+       mipmap: true
+       scale: tap.pressed || (reorder.pressed && !cell.dragging) ? 0.88 : 1
+-      Behavior on scale { NumberAnimation { duration: Style.duration(90) } }
++      Behavior on scale { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
+     }
+ 
+     Text {
+--- /usr/share/omarchy/shell/settings/SettingsContent.qml.stock	2026-12-22 18:20:09.000000000 +1030
++++ /usr/share/omarchy/shell/settings/SettingsContent.qml	2026-12-28 15:50:41.236948787 +1030
+@@ -119,7 +119,7 @@
+   // A frame for the picture to be taken before the page changes under it.
+   Timer {
+     id: navWait
+-    interval: 34
++    interval: 18
+     onTriggered: {
+       win.navChange()
+       win.navChange = null
+@@ -144,8 +144,8 @@
+   NumberAnimation {
+     id: navAnim
+     target: win; property: "navT"; from: 0; to: 1
+-    duration: Style.duration(340)
+-    easing.type: Easing.OutCubic
++    duration: Style.duration(220)
++    easing.type: Easing.OutQuint
+     onStopped: win.navHeld = false
+     onFinished: {
+       if (win.navPicture) { win.navPicture.visible = false; win.navPicture.sourceItem = null }
+--- /usr/share/omarchy/shell/controlcenter/ControlCenter.qml.stock	2026-12-22 18:20:09.000000000 +1030
++++ /usr/share/omarchy/shell/controlcenter/ControlCenter.qml	2026-12-28 15:50:41.237402217 +1030
+@@ -149,8 +149,8 @@
+     id: pageSlide
+     target: root
+     property: "pageShift"
+-    duration: Style.duration(300)
+-    easing.type: Easing.OutCubic
++    duration: Style.duration(200)
++    easing.type: Easing.OutQuint
+     onFinished: {
+       if (root.pageShift === 0) root.dropPage()
+       else if (root.page) root.page.hostShown = true
+@@ -407,7 +407,7 @@
+     id: popupIn
+     target: root; property: "reveal"; to: 1
+     // Software rendering: at once, as the launcher does there.
+-    duration: root.gpu ? Style.duration(180) : 0
++    duration: root.gpu ? Style.duration(150) : 0
+     easing.type: Easing.Bezier
+     easing.bezierCurve: Style.easeOut
+   }
+--- /usr/share/omarchy/shell/plugins/lock/LockView.qml.stock	2026-12-22 18:20:09.000000000 +1030
++++ /usr/share/omarchy/shell/plugins/lock/LockView.qml	2026-12-28 15:50:41.237775395 +1030
+@@ -501,6 +501,7 @@
+                   id: pinMouse
+                   anchors.fill: parent
+                   enabled: pinKey.modelData !== "" && !root.pinBusy
++                  onPressed: Quickshell.execDetached(["/usr/local/bin/omarchy-haptic"])
+                   onClicked: {
+                     root.wakeRequested()
+                     if (pinKey.backspaceKey) root.editPin(root.passwordText.slice(0, -1))
