@@ -1,0 +1,31 @@
+diff --git a/sound/soc/codecs/cs42l75.c b/sound/soc/codecs/cs42l75.c
+index 9e58edebbf67..2a6671e4086a 100644
+--- a/sound/soc/codecs/cs42l75.c
++++ b/sound/soc/codecs/cs42l75.c
+@@ -828,14 +828,25 @@ static int cs42l75_suspend(struct device *dev)
+ 
+ 	if (cs->reset)
+ 		gpiod_set_value_cansleep(cs->reset, 1);
++	if (cs->mclk2_on) {
++		clk_disable_unprepare(cs->mclk2);
++		cs->mclk2_on = false;
++	}
++	clk_disable_unprepare(cs->mclk);
+ 	return 0;
+ }
+ 
+ static int cs42l75_resume(struct device *dev)
+ {
+ 	struct cs42l75 *cs = dev_get_drvdata(dev);
+-	int ret = cs42l75_start(cs);
++	int ret;
+ 
++	ret = clk_prepare_enable(cs->mclk);
++	if (ret) {
++		dev_err(dev, "MCLK after resume: %d\n", ret);
++		return 0;
++	}
++	ret = cs42l75_start(cs);
+ 	if (ret)
+ 		dev_err(dev, "codec start after resume: %d\n", ret);
+ 	return 0;

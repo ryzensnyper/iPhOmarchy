@@ -1,0 +1,188 @@
+diff --git a/arch/arm64/boot/dts/apple/t8015-8.dtsi b/arch/arm64/boot/dts/apple/t8015-8.dtsi
+index 62afcc9bc77b..3c871d45788c 100644
+--- a/arch/arm64/boot/dts/apple/t8015-8.dtsi
++++ b/arch/arm64/boot/dts/apple/t8015-8.dtsi
+@@ -192,10 +192,12 @@ &aop_audio {
+ 	status = "okay";
+ };
+ 
+-/* ADT SPUApp spkamp-config_btmspk */
++/* ADT SPUApp spkamp-config_btmspk and spkamp-config_arc (Taptic Engine) */
+ &aop_spuapp {
+ 	apple,btmspk-config = /bits/ 8 <0x05 0x06 0x00 0x02 0xfd 0x00 0x08 0xf0 0xe8 0x40
+ 					0x00 0x01 0x3a 0x01 0x00 0x01 0x00 0x00 0x00 0x00>;
++	apple,arc-config = /bits/ 8 <0x02 0x03 0x0a 0x02 0xfd 0x00 0x08 0xf0 0xe8 0x43
++				     0x00 0x01 0x30 0x01 0x01 0x01 0x00 0x00 0x00 0x00>;
+ 	status = "okay";
+ };
+ 
+@@ -260,7 +262,7 @@ sound {
+ 
+ 		cpu {
+ 			sound-dai = <&mca 8>, <&mca 0>;
+-			dai-tdm-slot-tx-mask = <0 0 0 0 0 0 0 0 0 0 0 0 1 1 0>;
++			dai-tdm-slot-tx-mask = <0 0 0 0 0 0 0 0 0 0 0 0 1 1 1>;
+ 		};
+ 
+ 		codec {
+diff --git a/drivers/input/misc/apple-aop-button.c b/drivers/input/misc/apple-aop-button.c
+index 199a0c630ca2..83881d495622 100644
+--- a/drivers/input/misc/apple-aop-button.c
++++ b/drivers/input/misc/apple-aop-button.c
+@@ -35,6 +35,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/soc/apple/aop.h>
+ #include <linux/unaligned.h>
+ 
+@@ -155,6 +156,9 @@ static struct platform_driver apple_aop_button_driver = {
+  * out. Once per start of the firmware: it counts the takers and stops with a
+  * panic when one gives back more than it took.
+  */
++static bool force_fd = true;
++module_param(force_fd, bool, 0444);
++
+ static int apple_aop_mesa_probe(struct platform_device *pdev)
+ {
+ 	const struct apple_aop_service *service = dev_get_platdata(&pdev->dev);
+@@ -171,9 +175,37 @@ static int apple_aop_mesa_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret > 0 ? -EIO : ret, "sensor not given back\n");
+ 
++	/* Force finger-detected (0x27=FD1, 0x26=FD0) for paired Touch ID sensors in Boot ROM */
++	ret = apple_aop_call(service, force_fd ? 0x27 : 0x26, NULL, 0, NULL, 0);
++	if (ret)
++		dev_warn(dev, "FD=%d failed: %d\n", force_fd, ret);
++
++	platform_set_drvdata(pdev, (void *)service);
++	return 0;
++}
++
++static int apple_aop_mesa_suspend(struct device *dev)
++{
++	const struct apple_aop_service *service = dev_get_drvdata(dev);
++
++	if (force_fd && service)
++		apple_aop_call(service, 0x26, NULL, 0, NULL, 0);
+ 	return 0;
+ }
+ 
++static int apple_aop_mesa_resume(struct device *dev)
++{
++	const struct apple_aop_service *service = dev_get_drvdata(dev);
++
++	if (force_fd && service)
++		apple_aop_call(service, 0x27, NULL, 0, NULL, 0);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(apple_aop_mesa_pm_ops,
++				apple_aop_mesa_suspend,
++				apple_aop_mesa_resume);
++
+ static const struct of_device_id apple_aop_mesa_of_match[] = {
+ 	{ .compatible = "apple,t8015-aop-mesa" },
+ 	{ }
+@@ -185,6 +217,7 @@ static struct platform_driver apple_aop_mesa_driver = {
+ 		.name = "apple-aop-mesa",
+ 		.of_match_table = apple_aop_mesa_of_match,
+ 		.suppress_bind_attrs = true,
++		.pm = pm_sleep_ptr(&apple_aop_mesa_pm_ops),
+ 	},
+ 	.probe = apple_aop_mesa_probe,
+ };
+diff --git a/drivers/input/touchscreen/apple_z2_d21.h b/drivers/input/touchscreen/apple_z2_d21.h
+index f75a7862f3b6..25dd446b8a48 100644
+--- a/drivers/input/touchscreen/apple_z2_d21.h
++++ b/drivers/input/touchscreen/apple_z2_d21.h
+@@ -700,6 +700,10 @@ static unsigned int d21_quiet_ms = 15000;
+ module_param_named(d21_quiet_ms, d21_quiet_ms, uint, 0644);
+ MODULE_PARM_DESC(d21_quiet_ms,
+ 		 "D21: start recovery after this many ms without a valid frame (0=off)");
++static int d21_blob_wait_ms = 2;
++module_param_named(d21_blob_wait_ms, d21_blob_wait_ms, int, 0644);
++MODULE_PARM_DESC(d21_blob_wait_ms,
++		 "D21: post-blob boot_irq wait timeout in ms (default: 2)");
+ 
+ /*
+  * D21: read the rBK3 FUNCTION state via the RW_KEY transaction.  A bare
+@@ -3187,7 +3191,8 @@ static int apple_z2_d21_send_firmware_blob(struct apple_z2_d21 *z2, const u8 *da
+ 
+ 	if (!defer_irq_wait)
+ 		wait_for_completion_timeout(&z2->boot_irq,
+-					    msecs_to_jiffies(20));
++					    msecs_to_jiffies(apple_z2_d21_is_d21(z2) ?
++							     d21_blob_wait_ms : 20));
+ 
+ 	return 0;
+ }
+@@ -3565,8 +3570,8 @@ MODULE_PARM_DESC(d21_j71b_order, "D21: use the J71b runtime init choreography");
+ static int d21_db_reads = 3;
+ module_param_named(d21_db_reads, d21_db_reads, int, 0444);
+ MODULE_PARM_DESC(d21_db_reads, "D21: how many times to read report 0xdb (J71b: 3)");
+-static int d21_settle_ms = 2260;
+-module_param_named(d21_settle_ms, d21_settle_ms, int, 0444);
++static int d21_settle_ms = 250;
++module_param_named(d21_settle_ms, d21_settle_ms, int, 0644);
+ MODULE_PARM_DESC(d21_settle_ms, "D21: settle after IRQ enable, before the late WAKE (J71b: 2260)");
+ static int d21_drain_polls = 4;
+ module_param_named(d21_drain_polls, d21_drain_polls, int, 0444);
+diff --git a/drivers/soc/apple/aop-spuapp.c b/drivers/soc/apple/aop-spuapp.c
+index 92a513d02ea8..963fbb17c240 100644
+--- a/drivers/soc/apple/aop-spuapp.c
++++ b/drivers/soc/apple/aop-spuapp.c
+@@ -284,7 +284,52 @@ static const struct snd_soc_dapm_route spuapp_btm_routes[] = {
+ 	{ "SPK", NULL, "Bottom Amp" },
+ };
+ 
++/* The actuator shares the codec bus, but must stay off for normal playback. */
++static int spuapp_arc_event(struct snd_soc_dapm_widget *w,
++			    struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct apple_spuapp *sp = snd_soc_component_get_drvdata(component);
++
++	if (SND_SOC_DAPM_EVENT_ON(event))
++		return apple_spuapp_amp_state(sp, "arc", APPLE_SPUAPP_AMP_PLAY);
++
++	return apple_spuapp_amp_state(sp, "arc", APPLE_SPUAPP_AMP_OFF);
++}
++
++static const struct snd_kcontrol_new spuapp_arc_switch =
++	SOC_DAPM_SINGLE_VIRT("Switch", 1);
++
++static const struct snd_soc_dapm_widget spuapp_arc_widgets[] = {
++	SND_SOC_DAPM_SWITCH("Haptics", SND_SOC_NOPM, 0, 0, &spuapp_arc_switch),
++	SND_SOC_DAPM_OUT_DRV_E("Haptic Amp", SND_SOC_NOPM, 0, 0, NULL, 0, spuapp_arc_event,
++			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_OUTPUT("HAPTIC"),
++};
++
++static const struct snd_soc_dapm_route spuapp_arc_routes[] = {
++	{ "Haptics", "Switch", "RX" },
++	{ "Haptic Amp", NULL, "Haptics" },
++	{ "HAPTIC", NULL, "Haptic Amp" },
++};
++
++static int spuapp_amp_probe(struct snd_soc_component *component)
++{
++	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
++	int ret;
++
++	if (!of_property_present(component->dev->of_node, "apple,arc-config"))
++		return 0;
++
++	ret = snd_soc_dapm_new_controls(dapm, spuapp_arc_widgets, ARRAY_SIZE(spuapp_arc_widgets));
++	if (ret)
++		return ret;
++
++	return snd_soc_dapm_add_routes(dapm, spuapp_arc_routes, ARRAY_SIZE(spuapp_arc_routes));
++}
++
+ static const struct snd_soc_component_driver spuapp_btm_component = {
++	.probe = spuapp_amp_probe,
+ 	.dapm_widgets = spuapp_btm_widgets,
+ 	.num_dapm_widgets = ARRAY_SIZE(spuapp_btm_widgets),
+ 	.dapm_routes = spuapp_btm_routes,

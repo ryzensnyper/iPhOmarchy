@@ -1,0 +1,23 @@
+diff --git a/drivers/usb/dwc2/platform.c b/drivers/usb/dwc2/platform.c
+index f3410ec41693..6540ee5cb4db 100644
+--- a/drivers/usb/dwc2/platform.c
++++ b/drivers/usb/dwc2/platform.c
+@@ -708,9 +708,17 @@ static int dwc2_driver_probe(struct platform_device *dev)
+  */
+ static bool dwc2_keep_session_for_s2idle(struct dwc2_hsotg *dwc2)
+ {
+-	/* Connected: a bound and enabled gadget the host has addressed. */
++	/*
++	 * Connected: a bound and enabled gadget with valid VBUS B-session.
++	 * On platforms without a role switch (e.g. T8015), B-session valid is
++	 * forced high in software, so unplugging leaves the core in L2 bus
++	 * suspend; only keep the session when an active host is sending SOFs
++	 * (L0), letting unplugged/charger sleeps power down the PHY and PD.
++	 */
+ 	if (!dwc2->params.s2idle_keep_session || !pm_suspend_no_platform() ||
+ 	    !dwc2_is_device_mode(dwc2) || !dwc2_is_device_connected(dwc2) ||
++	    !(dwc2_readl(dwc2, GOTGCTL) & GOTGCTL_BSESVLD) ||
++	    (!dwc2->role_sw && dwc2->lx_state != DWC2_L0) ||
+ 	    (dwc2->lx_state != DWC2_L0 && dwc2->lx_state != DWC2_L2))
+ 		return false;
+ 

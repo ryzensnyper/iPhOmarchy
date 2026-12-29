@@ -1,0 +1,1 @@
+ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="macsmc-ac", RUN+="/usr/local/bin/a11-power-tune.sh"

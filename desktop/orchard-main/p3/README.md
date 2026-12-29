@@ -3,7 +3,9 @@
 Device-side scripts, systemd hooks, and UI/voice configs currently running on the iPhone 8 Plus (D21 / A11) Omarchy-A installation:
 
 - **`a11-cpufreq-sleep`** → `/usr/lib/systemd/system-sleep/a11-cpufreq-sleep`
-  Drops all A11 CPUs to `300 MHz` and offlines `cpu5, cpu3, cpu2, cpu1` during `s2idle` while keeping `cpu0` (E-cluster) and `cpu4` (P-cluster) online so neither cpufreq policy is torn down (preventing thermal `get_state_freq()` NULL-deref), then restores all 6 cores synchronously on wake.
+  Drops all A11 CPUs to `300 MHz` and offlines `cpu5, cpu3, cpu2, cpu1` during `s2idle` while keeping `cpu0` (E-cluster) and `cpu4` (P-cluster) online so neither cpufreq policy is torn down (preventing thermal `get_state_freq()` NULL-deref), then restores all 6 cores synchronously on wake and re-applies `a11-power-tune.sh`.
+- **`a11-power-tune.sh`, `a11-power-tune.service` & `90-a11-power-tune.rules`** → `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/`
+  Tier 1 power tuning: switches PCIe ASPM to `powersupersave` (`ClockPM+` + `L1.2+` on BCM4357), enforces `iw dev wld0 set power_save on`, and switches CPU scaling on AC/battery udev events (on battery: caps P-cores at `1.812 GHz` with relaxed `schedutil` rate limits; on AC: restores `2.304 GHz`).
 - **`a11-thermal-guard.sh` & `a11-thermal-guard.service`** → `/usr/local/bin/` & `/etc/systemd/system/`
   Applies the `70°C` passive thermal trip across `soc*-thermal` and `tcc*-thermal` zones at boot (mirrors [OrchardLinux/linux#673](https://github.com/OrchardLinux/linux/pull/673)).
 - **`omarchy-haptic.c`** → compile with `gcc -O2 -Wall -o /usr/local/bin/omarchy-haptic omarchy-haptic.c`

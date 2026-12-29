@@ -1,0 +1,11 @@
+[Unit]
+Description=A11 Tier 1 power tuning (PCIe ASPM + battery-aware cpufreq)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/a11-power-tune.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
