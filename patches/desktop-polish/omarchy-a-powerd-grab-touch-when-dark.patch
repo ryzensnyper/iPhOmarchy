@@ -1,8 +1,8 @@
 diff --git a/desktop/configuration/powerd.c b/desktop/configuration/powerd.c
-index 50ed94d..2f13e39 100644
+index 4a909ab..5776474 100644
 --- a/desktop/configuration/powerd.c
 +++ b/desktop/configuration/powerd.c
-@@ -2557,6 +2557,8 @@ static void renew_inhibitor(struct daemon *d)
+@@ -2574,6 +2574,8 @@ static void renew_inhibitor(struct daemon *d)
  static void daemon_feed(struct daemon *d, enum pevent ev, bool has_when, double when);
  static void block_input(struct daemon *d);
  static void unblock_input(struct daemon *d);
@@ -11,15 +11,16 @@ index 50ed94d..2f13e39 100644
  static bool drain_inputs(struct daemon *d);
  static void sleep_began(struct daemon *d, const char *how);
  static void sleep_finished(struct daemon *d, const char *how);
-@@ -3950,6 +3952,7 @@ static void do_dark(struct daemon *d, double now)
+@@ -3967,6 +3969,8 @@ static void do_dark(struct daemon *d, double now)
  		d->has_dim = false;
  		start_fade(d, panel, 0, now);
  	}
-+	dim_hold_inputs(d);
++	if (d->machine.state != ST_GRACE)
++		dim_hold_inputs(d);
  }
  
  static void do_light(struct daemon *d, enum pstate origin, double now)
-@@ -4116,6 +4119,7 @@ static void daemon_feed(struct daemon *d, enum pevent ev, bool has_when, double
+@@ -4133,6 +4137,7 @@ static void daemon_feed(struct daemon *d, enum pevent ev, bool has_when, double
  	/* Lit again: the idle time counts from now. */
  	if (before != ST_ON && d->machine.state == ST_ON) {
  		drain_inputs(d);
@@ -27,7 +28,7 @@ index 50ed94d..2f13e39 100644
  		d->last_activity = monotonic_now();
  	}
  
-@@ -4237,7 +4241,9 @@ static void block_input(struct daemon *d)
+@@ -4254,7 +4259,9 @@ static void block_input(struct daemon *d)
  
  /* The session lock holds: the compositor gives input only to the lock
   * screen now. A cover sensor that shares a device with keys heard nothing
@@ -38,7 +39,7 @@ index 50ed94d..2f13e39 100644
  static void unblock_input(struct daemon *d)
  {
  	if (!d->input_blocked)
-@@ -4245,10 +4251,20 @@ static void unblock_input(struct daemon *d)
+@@ -4262,10 +4269,20 @@ static void unblock_input(struct daemon *d)
  	d->input_blocked = false;
  	for (int i = 0; i < d->key_count; i++)
  		grab_input(d, &d->keys[i], false);
