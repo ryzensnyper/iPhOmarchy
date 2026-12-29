@@ -1,6 +1,6 @@
 # iPhone 8 Plus Global (D21): Qualcomm MDM9655 ("Mav17") Cellular Bring-Up
 
-Kernel patch series enabling the Qualcomm MDM9655 ("Mav17", PCI ID `17cb:0302`) cellular baseband on the Global iPhone 8 Plus (`D21`, `iPhone10,2`, Apple T8015 / A11) over PCIe port 2 + MHI + `rmnet`.
+Kernel patch series enabling the Qualcomm MDM9655 ("Mav17", PCI ID `17cb:0302`) cellular baseband on the Global iPhone 8 Plus (`D21`, `iPhone10,2`, Apple T8015 / A11) over PCIe port 2 + MHI + `rmnet` — Open PR: [OrchardLinux/linux#758](https://github.com/OrchardLinux/linux/pull/758).
 
 *(Note: GSM-only iPhone 8 Plus `D211` uses an Intel XMM7480 modem; Global `D21` uses Qualcomm MDM9655 / Mav17.)*
 
