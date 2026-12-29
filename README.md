@@ -27,7 +27,7 @@ tooling behind them. Fixes go to Orchard as pull requests (kernel work to
 | Touch: multitouch with pressure and palm rejection, shared `apple_z2` driver | ✅ in Orchard `main`; dark-screen touch grab fix prevents ghost PIN input | [docs/touch-bringup.md](docs/touch-bringup.md), [patches/desktop-polish/](patches/desktop-polish/) |
 | Power button & Home button + Taptic Engine | ✅ Home press/double-press task switcher + direct `evdev` `xr-taptic-engine` haptics | Orchard `main`, [desktop/orchard-main/p3/](desktop/orchard-main/p3/) |
 | Wi-Fi (BCM4357 over PCIe) | ✅ | Orchard `main` ([#251](https://github.com/OrchardLinux/orchard/pull/251), [#252](https://github.com/OrchardLinux/orchard/pull/252)) |
-| Suspend/resume (`s2idle`) & thermals | ✅ ~15.4h standby (81% battery health) with `a11-cpufreq-sleep`; 70°C thermal guard ([OrchardLinux/linux#673](https://github.com/OrchardLinux/linux/pull/673)) | [desktop/orchard-main/p3/](desktop/orchard-main/p3/), [patches/desktop-polish/](patches/desktop-polish/) |
+| Suspend/resume (`s2idle`) & thermals | ✅ Tier 1+2 `s2idle` (`~18–20 h` standby) + `cpu4` Monsoon P-cluster offline fix (`apple-soc-cpufreq` hotplug); 70°C thermal guard ([OrchardLinux/linux#673](https://github.com/OrchardLinux/linux/pull/673)) | [desktop/orchard-main/p3/](desktop/orchard-main/p3/), [patches/t8015-s2idle-power/](patches/t8015-s2idle-power/) |
 | Always-On Processor (AOP) | ✅ firmware (from the IPSW, through the recipe) boots and serves the motion sensors and compass | Orchard `main` ([#260](https://github.com/OrchardLinux/orchard/pull/260), [#254](https://github.com/OrchardLinux/orchard/pull/254)) |
 | Touch ID sensor | ⚠️ switched off at boot; fingerprint auth parked (needs Secure Enclave) | Orchard `main` ([#257](https://github.com/OrchardLinux/orchard/pull/257)) |
 | Battery and charger (level, status, voltage, temperature, health, cycle count) | ✅ `macsmc-power`; byte-swap fixed in [#259](https://github.com/OrchardLinux/orchard/pull/259) | Orchard `main` |
@@ -37,7 +37,8 @@ tooling behind them. Fixes go to Orchard as pull requests (kernel work to
 | Bluetooth (BCM4357, UART) | ✅ pairing & controllers working | Orchard `main` |
 | Audio (speakers, mic) & voice control | ✅ speakers/mic working; Omaracle + Makase fast-path (~2–140 ms) | [desktop/orchard-main/p3/omaracle-makase/](desktop/orchard-main/p3/omaracle-makase/) |
 | On-screen keyboard (autocomplete + adaptive emoji) | ✅ opt-in toggles in Settings → Keyboard + Wayland IME UTF-8 emoji fix | [OrchardLinux/omarchy-a#592](https://github.com/OrchardLinux/omarchy-a/pull/592) |
-| Cameras, cellular, NFC | ❌ not started | |
+| Cellular (Qualcomm MDM9655 / Mav17 over PCIe + MHI) | ⚠️ PCIe/MHI boot, 12-image Sahara load, 4G LTE attach, ASPM quirk & `rmnet0` IPv4 data working (`28–44 ms` ping, `1.03 MiB` HTTPS); persistent data needs iOS `BSP 0xB00D` activation ticket | [patches/d21-cellular-mav17/](patches/d21-cellular-mav17/) |
+| Cameras, NFC | ❌ not started | |
 
 ### Touch ID and the Home button
 

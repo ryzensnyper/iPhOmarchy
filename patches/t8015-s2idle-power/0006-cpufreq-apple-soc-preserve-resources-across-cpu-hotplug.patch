@@ -1,0 +1,84 @@
+From 95963f73b634378eea60a736eaf91079b7a809c8 Mon Sep 17 00:00:00 2001
+From: Dugs <dugahol@protonmail.com>
+Date: Tue, 29 Dec 2026 23:57:48 +1030
+Subject: [PATCH] cpufreq: apple-soc: preserve resources across CPU hotplug
+
+When all CPUs of a frequency domain (for example the A11 Monsoon
+P-cluster cpu4 and cpu5 during s2idle) are taken offline,
+cpufreq_offline() falls back to calling ->exit() if the driver does not
+provide ->offline()/->online() hooks.
+
+Calling apple_soc_cpufreq_exit() freed policy->freq_table while
+cpufreq_cooling was still registered against the policy, causing a NULL
+pointer dereference in get_state_freq() on the next thermal update. It
+also passed policy->cpus (which only holds online CPUs at teardown time)
+instead of policy->related_cpus to dev_pm_opp_of_cpumask_remove_table()
+and left policy->driver_data dangling.
+
+Implement lightweight ->online() and ->offline() callbacks so
+policy->driver_data, policy->freq_table, MMIO mappings, and OPP tables
+stay intact across CPU hotplug, and clean up policy->related_cpus and
+policy->driver_data in ->exit().
+
+Tested on an iPhone 8 Plus (T8015 / D21) by offlining cpu1..cpu5
+(including cpu4), toggling cooling_device1 cur_state while the P-cluster
+is offline, running s2idle suspend/resume, and bringing all 6 CPUs back
+online.
+
+Assisted-by: LLM
+Signed-off-by: Dugs <dugahol@protonmail.com>
+---
+ drivers/cpufreq/apple-soc-cpufreq.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpufreq/apple-soc-cpufreq.c b/drivers/cpufreq/apple-soc-cpufreq.c
+index 5357d96116dd..141ad46f14e9 100644
+--- a/drivers/cpufreq/apple-soc-cpufreq.c
++++ b/drivers/cpufreq/apple-soc-cpufreq.c
+@@ -450,16 +450,33 @@ static int apple_soc_cpufreq_init(struct cpufreq_policy *policy)
+ 	return ret;
+ }
+ 
++static int apple_soc_cpufreq_online(struct cpufreq_policy *policy)
++{
++	/* Light-weight tear down in ->offline() preserved resources. */
++	return 0;
++}
++
++static int apple_soc_cpufreq_offline(struct cpufreq_policy *policy)
++{
++	/*
++	 * Preserve policy->driver_data, policy->freq_table, MMIO mappings, and
++	 * OPP tables across CPU hotplug so cpufreq_cooling never sees a NULL
++	 * freq_table and re-onlining the cluster is fast.
++	 */
++	return 0;
++}
++
+ static void apple_soc_cpufreq_exit(struct cpufreq_policy *policy)
+ {
+ 	struct apple_cpu_priv *priv = policy->driver_data;
+ 
+ 	dev_pm_opp_free_cpufreq_table(priv->cpu_dev, &policy->freq_table);
+-	dev_pm_opp_of_cpumask_remove_table(policy->cpus);
++	dev_pm_opp_of_cpumask_remove_table(policy->related_cpus);
+ 	if (priv->rail)
+ 		iounmap(priv->rail);
+ 	iounmap(priv->reg_base);
+ 	kfree(priv);
++	policy->driver_data = NULL;
+ }
+ 
+ static struct cpufreq_driver apple_soc_cpufreq_driver = {
+@@ -470,6 +487,8 @@ static struct cpufreq_driver apple_soc_cpufreq_driver = {
+ 	.get		= apple_soc_cpufreq_get_rate,
+ 	.init		= apple_soc_cpufreq_init,
+ 	.exit		= apple_soc_cpufreq_exit,
++	.online		= apple_soc_cpufreq_online,
++	.offline	= apple_soc_cpufreq_offline,
+ 	.target_index	= apple_soc_cpufreq_set_target,
+ 	.fast_switch	= apple_soc_cpufreq_fast_switch,
+ 	.register_em	= cpufreq_register_em_with_opp,
+-- 
+2.56.1
+

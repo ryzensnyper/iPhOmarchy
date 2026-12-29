@@ -1,0 +1,53 @@
+From ce4c896b24b2ae5ed1cc0a2e58938da5dde6a6b5 Mon Sep 17 00:00:00 2001
+From: Dugs <dugahol@protonmail.com>
+Date: Tue, 29 Dec 2026 23:58:39 +1030
+Subject: [PATCH 5/5] PCI: Disable ASPM L0s/L1/L1SS and Clock PM on Apple Mav17
+
+On the iPhone 8 Plus Global (D21), leaving PCIe ASPM L1, L1 PM Substates
+or Clock PM active on the Qualcomm Mav17 (17cb:0302) baseband stalls
+downlink MHI MSIs on the IP_HW0 channel, dropping inbound packets until
+a host MMIO write wakes the link.
+
+Disable L0s, L1, L1.1, L1.2, PCI-PM L1SS and Clock PM in a final PCI
+quirk for 17cb:0302. With the quirk applied, 4G LTE ICMP RTT drops to
+28-44 ms with 0% loss and HTTPS transfers run cleanly over rmnet0.
+
+Assisted-by: LLM
+Signed-off-by: Dugs <dugahol@protonmail.com>
+---
+ drivers/pci/quirks.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/pci/quirks.c b/drivers/pci/quirks.c
+index aba88a028f48..1f316d66cba3 100644
+--- a/drivers/pci/quirks.c
++++ b/drivers/pci/quirks.c
+@@ -6529,6 +6529,25 @@ static void quirk_mav16_l1ss(struct pci_dev *pdev)
+ 		pci_info(pdev, "ASPM: disabling L1 PM Substates and Clock PM\n");
+ }
+ DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_QCOM, 0x0301, quirk_mav16_l1ss);
++
++/*
++ * The Qualcomm MDM9655 modem of the iPhone 8 / 8 Plus / X (Apple "Mav17",
++ * 17cb:0302) stalls downlink MHI MSIs when PCIe ASPM L1 / L1 PM Substates
++ * or Clock PM are active, dropping inbound packets until host MMIO wakes
++ * the link.
++ */
++static void quirk_mav17_aspm(struct pci_dev *pdev)
++{
++	if (!pci_disable_link_state(pdev, PCIE_LINK_STATE_L0S |
++					  PCIE_LINK_STATE_L1 |
++					  PCIE_LINK_STATE_L1_1 |
++					  PCIE_LINK_STATE_L1_2 |
++					  PCIE_LINK_STATE_L1_1_PCIPM |
++					  PCIE_LINK_STATE_L1_2_PCIPM |
++					  PCIE_LINK_STATE_CLKPM))
++		pci_info(pdev, "ASPM: disabling L0s/L1/L1SS and Clock PM\n");
++}
++DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_QCOM, 0x0302, quirk_mav17_aspm);
+ #endif
+ 
+ #ifdef CONFIG_PCIE_DPC
+-- 
+2.56.1
+

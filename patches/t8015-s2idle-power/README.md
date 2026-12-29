@@ -15,6 +15,9 @@ Kernel patches tested live on iPhone 8 Plus (D21, `7.4.0-orchard-s2idle+`, `orch
    - Disables `mclk2` and `mclk` after asserting codec reset in `cs42l75_suspend()`, releasing the `900 MHz` `nco_ref` PLL and AOP `mclk2` during `s2idle`, and re-enables `mclk` before `cs42l75_start()` on resume.
 5. **`0005-d21-haptics-home-button-and-fast-touch-wake.patch`** (`t8015-8.dtsi`, `aop-spuapp.c`, `apple-aop-button.c`, `apple_z2_d21.h`) — Taptic Engine PR: [OrchardLinux/linux#748](https://github.com/OrchardLinux/linux/pull/748)
    - Restores D21 Taptic Engine (`apple,arc-config`, TDM slot 14, and `"Haptics"` DAPM switch in `aop-spuapp.c`, submitted upstream in `#748`), plus local D21 paired Touch ID Boot ROM Home button (`force_fd` `0x27`/`0x26` with suspend/resume) and fast D21 touch wake (`d21_settle_ms=250`, `d21_blob_wait_ms=2`).
+6. **`0006-cpufreq-apple-soc-preserve-resources-across-cpu-hotplug.patch`** (`drivers/cpufreq/apple-soc-cpufreq.c`)
+   - Adds lightweight `.online()` and `.offline()` callbacks to `apple_soc_cpufreq_driver` (preserving `policy->driver_data`, `policy->freq_table`, MMIO mappings, and OPP tables across CPU hotplug) and fixes `->exit()` to remove OPPs on `policy->related_cpus` and clear `policy->driver_data`.
+   - Eliminates the `cpufreq_cooling` `get_state_freq()` NULL dereference when offlining the entire A11 Monsoon P-cluster (`cpu4` + `cpu5`) during `s2idle`. Paired with the updated [`a11-cpufreq-sleep`](../../desktop/orchard-main/p3/a11-cpufreq-sleep) hook (`pre`: offlines `cpu1..5`, leaving only `cpu0` at 300 MHz; verified live through full `s2idle` suspend/resume + thermal cooling state toggles).
 
 ## Measured 3-Hour Unplugged Soak Results (D21, 81% Health / 8.24 Wh Pack)
 

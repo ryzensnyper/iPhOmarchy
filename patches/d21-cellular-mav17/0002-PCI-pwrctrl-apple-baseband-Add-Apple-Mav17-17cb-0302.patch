@@ -1,0 +1,33 @@
+From 2ca6614d03c9901018f79f447083736c86536095 Mon Sep 17 00:00:00 2001
+From: Dugs <dugahol@protonmail.com>
+Date: Tue, 29 Dec 2026 23:58:38 +1030
+Subject: [PATCH 2/5] PCI: pwrctrl: apple-baseband: Add Apple Mav17 (17cb:0302)
+
+Add the Qualcomm MDM9655 ("Mav17", pci17cb,302) baseband found in the
+Global iPhone 8, 8 Plus and X (D20/D21/D22).
+
+It uses the same on-demand power-on sequence as the iPhone 7's Mav16,
+leaving PCIe port 2 off until userspace enables its hotplug slot.
+
+Assisted-by: LLM
+Signed-off-by: Dugs <dugahol@protonmail.com>
+---
+ drivers/pci/pwrctrl/pci-pwrctrl-apple-baseband.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/pci/pwrctrl/pci-pwrctrl-apple-baseband.c b/drivers/pci/pwrctrl/pci-pwrctrl-apple-baseband.c
+index 4311387e8a75..250dea8b5ea5 100644
+--- a/drivers/pci/pwrctrl/pci-pwrctrl-apple-baseband.c
++++ b/drivers/pci/pwrctrl/pci-pwrctrl-apple-baseband.c
+@@ -413,6 +413,8 @@ static const struct of_device_id apple_bb_pwrctrl_of_match[] = {
+ 	{ .compatible = "pci17cb,300", .data = &apple_bb_mav13_data },
+ 	/* Qualcomm MDM9x45, iPhone 7 */
+ 	{ .compatible = "pci17cb,301", .data = &apple_bb_mav16_data },
++	/* Qualcomm MDM9655 ("Mav17"), iPhone 8 / 8 Plus / X Global */
++	{ .compatible = "pci17cb,302", .data = &apple_bb_mav16_data },
+ 	{ .compatible = "pci8086,7360", .data = &apple_bb_xmm7360_data },
+ 	{ .compatible = "pci8086,7480", .data = &apple_bb_xmm7480_data },
+ 	/* Intel XMM7560 ("ice18"), Apple A12 iPhones */
+-- 
+2.56.1
+
