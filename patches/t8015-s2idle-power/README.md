@@ -4,22 +4,30 @@ Kernel patches tested live on iPhone 8 Plus (D21, `7.4.0-orchard-s2idle+`, `orch
 
 ## Patch Series
 
-1. **`0001-pci-apple-h9p-t8015-port-down-and-resume.patch`** (`drivers/pci/controller/pcie-apple-h9p.c`) — Open PR: [OrchardLinux/linux#750](https://github.com/OrchardLinux/linux/pull/750)
+1. **`0001-pci-apple-h9p-t8015-port-down-and-resume.patch`** (`drivers/pci/controller/pcie-apple-h9p.c`) — **MERGED:** [OrchardLinux/linux#750](https://github.com/OrchardLinux/linux/pull/750)
    - Adds `apple_t8015_port_down()` (disables port 3 IRQ, asserts `PERST#`, stops LTSSM, clears `T8015_RC_PORT_CTL3/0/1`, sets `PIPE_RESET` + `REFCLK` disable) and wires `.port_down`, `.resume_port`, `.recover_port`, and `.link_settle_ms = 100` into `apple_h9p_hw_t8015`.
    - Treats `-EBUSY` from `apple_dart_reload_configuration()` as non-fatal on resume (matching T8010).
-2. **`0002-wifi-brcmfmac-halt-wlan-on-t8015-s2idle.patch`** (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c`) — Open PR: [OrchardLinux/linux#750](https://github.com/OrchardLinux/linux/pull/750)
+2. **`0002-wifi-brcmfmac-halt-wlan-on-t8015-s2idle.patch`** (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c`) — **MERGED:** [OrchardLinux/linux#750](https://github.com/OrchardLinux/linux/pull/750)
    - Halts BCM4357 WLAN cleanly before `PERST#` asserts during `s2idle` on `apple,t8015`, and reloads firmware in the background on `complete`.
 3. **`0003-usb-dwc2-power-off-unplugged-phy-in-s2idle.patch`** (`drivers/usb/dwc2/platform.c`) — Open PR: [OrchardLinux/linux#751](https://github.com/OrchardLinux/linux/pull/751)
    - Requires valid VBUS (`GOTGCTL_BSESVLD`) and, on platforms without a role switch (`!dwc2->role_sw`, where `BSESVLD` is forced high in software), requires an active host (`DWC2_L0`) to retain the USB session over `s2idle`. Unplugged/charger sleeps power off the USB PHY cleanly and re-enumerate on replug.
-4. **`0004-asoc-cs42l75-gate-mclk-and-mclk2-during-suspend.patch`** (`sound/soc/codecs/cs42l75.c`) — Open PR: [OrchardLinux/linux#749](https://github.com/OrchardLinux/linux/pull/749)
+4. **`0004-asoc-cs42l75-gate-mclk-and-mclk2-during-suspend.patch`** (`sound/soc/codecs/cs42l75.c`) — **MERGED:** [OrchardLinux/linux#749](https://github.com/OrchardLinux/linux/pull/749)
    - Disables `mclk2` and `mclk` after asserting codec reset in `cs42l75_suspend()`, releasing the `900 MHz` `nco_ref` PLL and AOP `mclk2` during `s2idle`, and re-enables `mclk` before `cs42l75_start()` on resume.
-5. **`0005-d21-haptics-home-button-and-fast-touch-wake.patch`** (`t8015-8.dtsi`, `aop-spuapp.c`, `apple-aop-button.c`, `apple_z2_d21.h`) — Taptic Engine PR: [OrchardLinux/linux#748](https://github.com/OrchardLinux/linux/pull/748)
-   - Restores D21 Taptic Engine (`apple,arc-config`, TDM slot 14, and `"Haptics"` DAPM switch in `aop-spuapp.c`, submitted upstream in `#748`), plus local D21 paired Touch ID Boot ROM Home button (`force_fd` `0x27`/`0x26` with suspend/resume) and fast D21 touch wake (`d21_settle_ms=250`, `d21_blob_wait_ms=2`).
-6. **`0006-cpufreq-apple-soc-preserve-resources-across-cpu-hotplug.patch`** (`drivers/cpufreq/apple-soc-cpufreq.c`) — Open PR: [OrchardLinux/linux#757](https://github.com/OrchardLinux/linux/pull/757)
+5. **`0005-d21-haptics-home-button-and-fast-touch-wake.patch`** (`t8015-8.dtsi`, `aop-spuapp.c`, `apple-aop-button.c`, `apple_z2_d21.h`) — Taptic Engine **MERGED:** [OrchardLinux/linux#748](https://github.com/OrchardLinux/linux/pull/748)
+   - Restores D21 Taptic Engine (`apple,arc-config`, TDM slot 14, and `"Haptics"` DAPM switch in `aop-spuapp.c`, merged in `#748`), plus local D21 paired Touch ID Boot ROM Home button (`force_fd` `0x27`/`0x26` with suspend/resume). Fast touch wake is now applied cleanly via [`apple-z2-d21.conf`](../../desktop/orchard-main/p3/apple-z2-d21.conf) (`d21_settle_ms=250`) on top of upstream [OrchardLinux/linux#691](https://github.com/OrchardLinux/linux/pull/691).
+6. **`0006-cpufreq-apple-soc-preserve-resources-across-cpu-hotplug.patch`** (`drivers/cpufreq/apple-soc-cpufreq.c`) — **MERGED:** [OrchardLinux/linux#757](https://github.com/OrchardLinux/linux/pull/757)
    - Adds lightweight `.online()` and `.offline()` callbacks to `apple_soc_cpufreq_driver` (preserving `policy->driver_data`, `policy->freq_table`, MMIO mappings, and OPP tables across CPU hotplug) and fixes `->exit()` to remove OPPs on `policy->related_cpus` and clear `policy->driver_data`.
-   - Eliminates the `cpufreq_cooling` `get_state_freq()` NULL dereference when offlining the entire A11 Monsoon P-cluster (`cpu4` + `cpu5`) during `s2idle`. Paired with the updated [`a11-cpufreq-sleep`](../../desktop/orchard-main/p3/a11-cpufreq-sleep) hook (`pre`: offlines `cpu1..5`, leaving only `cpu0` at 300 MHz; verified live through full `s2idle` suspend/resume + thermal cooling state toggles).
+   - Eliminates the `cpufreq_cooling` `get_state_freq()` NULL dereference when offlining the entire A11 Monsoon P-cluster (`cpu4` + `cpu5`) during `s2idle`. Paired with [`a11-cpufreq-sleep`](../../desktop/orchard-main/p3/a11-cpufreq-sleep) (`pre`: drops `cpu0..5` to `453 MHz` and offlines `cpu5..1`).
 
-## Measured 3-Hour Unplugged Soak Results (D21, 81% Health / 8.24 Wh Pack)
+## Measured Unplugged Soak Results (D21, 81% Health / ~8.18 Wh Pack)
 
-- **Reliability:** 5/5 clean `s2idle` sleeps (`0` failures, `0` spurious wakes, `925–981 ms` wake-to-lit, clean Wi-Fi/USB/audio/haptics recovery).
-- **Standby drain:** Dropped from **`~537 mW` (`6.5%/h`, `~15.4 h` standby)** baseline down to **`~420–456 mW` (`5.1–5.5%/h`, `~18–20 h` standby)** — saving `~80–115 mW` (`15–22%`).
+### Dec 30 Rebase (`OrchardLinux/linux` `main` `9f150f524ca2` + `#751` + `apple-aop-button`)
+Includes upstream `#723` (drops 300 MHz voltage-trap OPP, lowest step now `453 MHz` @ `587 mV` + A11 EAS CPU energy model), `#691` (8 Plus touch calibration + lost taps), `#716` (24-bit mic), `#725` (D2422 PMIC RTC wakealarm), and all 5 of our merged PRs (`#748`, `#749`, `#750`, `#757`, `#758`), paired with `a11-cpufreq-sleep` (`453000`) and `apple-z2-d21.conf` (`d21_settle_ms=250`).
+
+- **4h 15m mixed unplugged soak (`15:11 → 19:27`):** `100% → ~71.5%` (`~2.33 Wh` used across `3h 51m` sleep + `24.7 min` active screen-on use at `1.3–4.2 W`).
+- **Reliability:** 9/9 clean `s2idle` sleeps (longest uninterrupted: `1h 20m 17s`), `0` crashes, `0` spurious wakes, `0` touch watchdog resets, **`763–791 ms`** wake-to-lit (down from `931–950 ms`), cool thermals (`27.3°C` battery / `39.3°C` SoC).
+- **Pure `s2idle` standby drain:** **`~370–450 mW`** (`~4.5–5.5%/h`, **`~18–22 h`** pure standby / **`~14–15 h`** mixed light use) — down **~15–28%** from the earlier `#7` overnight `~517–532 mW` baseline (where forcing `300 MHz` trapped `cpu0` at its pre-sleep high voltage).
+
+## A11 Deep-Sleep Hardware Notes (`AppleT8015PMGR`)
+- **Why full S2R (`SLP_S2R`) is not viable under checkm8:** Powering down the AP wakes through immutable SecureROM (`0x100000000`) → signed iBoot, which reboots into iOS without re-applying checkm8.
+- **PMGR SoC/DDR perf-state registers (`0x232068000` / `0x23206c000`):** Decoded from iOS 16.7.16 `AppleT8015PMGR::setPerfState`. A11 splits `soc-ps` (`0x232068000`: `0xc` high / `0xd` low) and `dcs-ps` (`0x23206c000`: `2` high / `3` boot mid / `4` low). Testing `apple-pmgr-misc` on `0x23206c000` showed that raising `dcs-ps` to `2` or writing `0x23206c000` without iOS's display/MCC handshaking (`_DISPFastGating` / `soc-tvm`) causes display corruption and memory-controller lockups, so `0x23206c000` is intentionally left at iBoot's stable default (`3`).

@@ -1,15 +1,16 @@
 #!/bin/sh
 # A11 (T8015) s2idle power optimizer:
-# - pre:  drop all CPUs to 300 MHz and power off cpu5, cpu4 (entire Monsoon
-#         P-cluster), cpu3, cpu2, cpu1 (requires apple-soc-cpufreq .online/
-#         .offline hotplug fix so cpufreq_cooling never sees NULL freq_table).
+# - pre:  drop all CPUs to 453 MHz (lowest true voltage step on A11; 300 MHz
+#         keeps the prior higher voltage) and power off cpu5, cpu4 (entire
+#         Monsoon P-cluster), cpu3, cpu2, cpu1 (requires apple-soc-cpufreq
+#         .online/.offline hotplug fix so cpufreq_cooling never sees NULL freq_table).
 # - post: boost cpu0 immediately, bring cpu1..5 online synchronously, boost
 #         cpu4, and apply AC/battery-aware limits via a11-power-tune.sh.
 case "$1" in
     pre)
         for c in 0 1 2 3 4 5; do
             f="/sys/devices/system/cpu/cpu${c}/cpufreq/scaling_max_freq"
-            [ -w "$f" ] && echo 300000 > "$f" 2>/dev/null || true
+            [ -w "$f" ] && echo 453000 > "$f" 2>/dev/null || true
         done
         for c in 5 4 3 2 1; do
             o="/sys/devices/system/cpu/cpu${c}/online"

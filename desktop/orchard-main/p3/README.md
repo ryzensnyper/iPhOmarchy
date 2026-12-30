@@ -3,7 +3,9 @@
 Device-side scripts, systemd hooks, and UI/voice configs currently running on the iPhone 8 Plus (D21 / A11) Omarchy-A installation:
 
 - **`a11-cpufreq-sleep`** → `/usr/lib/systemd/system-sleep/a11-cpufreq-sleep`
-  Drops all A11 CPUs to `300 MHz` and offlines `cpu5, cpu3, cpu2, cpu1` during `s2idle` while keeping `cpu0` (E-cluster) and `cpu4` (P-cluster) online so neither cpufreq policy is torn down (preventing thermal `get_state_freq()` NULL-deref), then restores all 6 cores synchronously on wake and re-applies `a11-power-tune.sh`.
+  Drops all A11 CPUs to `453 MHz` (`587 mV` — the true lowest voltage OPP after [OrchardLinux/linux#723](https://github.com/OrchardLinux/linux/pull/723); the old `300 MHz` step left the rail stuck at its prior higher voltage) and offlines `cpu5, cpu4, cpu3, cpu2, cpu1` during `s2idle` (using the merged [OrchardLinux/linux#757](https://github.com/OrchardLinux/linux/pull/757) hotplug fix so `cpufreq_cooling` never dereferences a NULL `freq_table`), then restores all 6 cores synchronously on wake and re-applies `a11-power-tune.sh`.
+- **`apple-z2-d21.conf`** → `/etc/modprobe.d/apple-z2-d21.conf`
+  Sets `options apple_z2 d21_settle_ms=250` on top of upstream [OrchardLinux/linux#691](https://github.com/OrchardLinux/linux/pull/691), trimming `~2.1 s` off post-wake touch readiness (`2.36 s` → `0.27 s` for `late wake`) without requiring a kernel patch.
 - **`a11-power-tune.sh`, `a11-power-tune.service` & `90-a11-power-tune.rules`** → `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/`
   Tier 1 power tuning: switches PCIe ASPM to `powersupersave` (`ClockPM+` + `L1.2+` on BCM4357), enforces `iw dev wld0 set power_save on`, and switches CPU scaling on AC/battery udev events (on battery: caps P-cores at `1.812 GHz` with relaxed `schedutil` rate limits; on AC: restores `2.304 GHz`).
 - **`a11-thermal-guard.sh` & `a11-thermal-guard.service`** → `/usr/local/bin/` & `/etc/systemd/system/`
