@@ -6,6 +6,10 @@ Device-side scripts, systemd hooks, and UI/voice configs currently running on th
   Drops all A11 CPUs to `453 MHz` (`587 mV` — the true lowest voltage OPP after [OrchardLinux/linux#723](https://github.com/OrchardLinux/linux/pull/723); the old `300 MHz` step left the rail stuck at its prior higher voltage) and offlines `cpu5, cpu4, cpu3, cpu2, cpu1` during `s2idle` (using the merged [OrchardLinux/linux#757](https://github.com/OrchardLinux/linux/pull/757) hotplug fix so `cpufreq_cooling` never dereferences a NULL `freq_table`), then restores all 6 cores synchronously on wake and re-applies `a11-power-tune.sh`.
 - **`apple-z2-d21.conf`** → `/etc/modprobe.d/apple-z2-d21.conf`
   Sets `options apple_z2 d21_settle_ms=250` on top of upstream [OrchardLinux/linux#691](https://github.com/OrchardLinux/linux/pull/691), trimming `~2.1 s` off post-wake touch readiness (`2.36 s` → `0.27 s` for `late wake`) without requiring a kernel patch.
+- **`90-a11-vm.conf`** → `/etc/sysctl.d/90-a11-vm.conf`
+  Raises `vm.min_free_kbytes = 32768` and `vm.watermark_scale_factor = 200` so `kswapd` keeps 32+ MiB headroom for 16 KiB `GFP_ATOMIC` Wi-Fi SKBs, CMA display/VXD buffers, and PowerVR jobs.
+- **`50-a11-oomd.conf`** → `/etc/systemd/oomd.conf.d/50-a11.conf`
+  Tightens `systemd-oomd` (`DefaultMemoryPressureDurationSec=15s`, `SwapUsedLimit=80%`) so heavy browser tabs are reclaimed cleanly before physical RAM or CMA hit zero.
 - **`a11-power-tune.sh`, `a11-power-tune.service` & `90-a11-power-tune.rules`** → `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/`
   Tier 1 power tuning: switches PCIe ASPM to `powersupersave` (`ClockPM+` + `L1.2+` on BCM4357), enforces `iw dev wld0 set power_save on`, and switches CPU scaling on AC/battery udev events (on battery: caps P-cores at `1.812 GHz` with relaxed `schedutil` rate limits; on AC: restores `2.304 GHz`).
 - **`a11-thermal-guard.sh` & `a11-thermal-guard.service`** → `/usr/local/bin/` & `/etc/systemd/system/`

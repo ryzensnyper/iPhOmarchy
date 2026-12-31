@@ -1,0 +1,67 @@
+From 845d3e65fe9bd122246ff66a65e0e14970573190 Mon Sep 17 00:00:00 2001
+From: Dugs <dugahol@protonmail.com>
+Date: Thu, 31 Dec 2026 19:56:49 +1030
+Subject: [PATCH] drm/imagination: t8015: allow evicting idle GPU buffer
+ objects
+
+pvr_apple_chip_t8015 left .vm_evictable NULL, so pvr_apple_vm_evictable() always returned PVR_APPLE_EVICT_NONE and the PowerVR shrinker could never reclaim idle A11 GPU buffer objects. On a 3 GiB iPhone 8 Plus (D21) running a desktop browser, pinned GPU shmem grew to ~620 MiB unevictable until physical RAM and CMA were exhausted (GFP_ATOMIC order-0 failures and display freeze).
+
+Implement pvr_apple_t8015_vm_evictable() under apple->submit_lock:
+- Return PVR_APPLE_EVICT_NONE while a GPU fault is latched.
+- Return PVR_APPLE_EVICT_ALL when the GPU firmware is powered off (!apple->booted) or context 0 is bound to another VM (pvr_apple_t8015_switch_vm() already wrote out caches and invalidated all context 0 MMU levels).
+- Return PVR_APPLE_EVICT_UNNAMED for the currently bound VM so BOs referenced by the last scene stay resident while idle listed BOs can still be reclaimed (pvr_apple_mmu_flush() bumps mmu_gen).
+
+Tested on iPhone 8 Plus (D21, T8015, 7.4.0-orchard-s2idle+):
+- Direct gem_evict test on idle desktop: 296/296 user BOs evicted (139.2 MiB), Unevictable dropped from 192.6 MiB to 53.8 MiB, 0 faults.
+- 9-hour uptime / 7-hour unplugged soak with Brave + 3 s2idle cycles: scan=725, evict=4830 (285.9 MiB evicted), restore=3019, restore-fail=0, range_pin_fail=0, range_unpin_leak=0, 0 GPU MMU faults, MemAvailable=1.15 GiB, CmaFree=82.5 MiB.
+
+Assisted-by: LLM
+Signed-off-by: Dugs <dugahol@protonmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_apple_t8015.c | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_apple_t8015.c b/drivers/gpu/drm/imagination/pvr_apple_t8015.c
+index c32b9cbec538..baea0b951c35 100644
+--- a/drivers/gpu/drm/imagination/pvr_apple_t8015.c
++++ b/drivers/gpu/drm/imagination/pvr_apple_t8015.c
+@@ -788,6 +788,28 @@ static int pvr_apple_t8015_write_out(struct pvr_apple *apple)
+ 	return err;
+ }
+ 
++/*
++ * A11 (T8015) BO eviction veto, called under apple->submit_lock:
++ * - Never evict while a GPU fault is latched.
++ * - Powered off (!apple->booted) the coprocessor is reset and holds no VM;
++ *   on another VM (root != apple->vm_root) switch_vm() already wrote out
++ *   caches and invalidated context 0's MMU. Either way every idle BO may go.
++ * - On the active VM, keep BOs named by the last scene (PVR_APPLE_EVICT_UNNAMED)
++ *   so an open TA/3D pair or in-flight job's buffers stay resident while idle
++ *   listed BOs can still be reclaimed (pvr_apple_mmu_flush() bumps mmu_gen).
++ */
++static enum pvr_apple_evict pvr_apple_t8015_vm_evictable(struct pvr_apple *apple,
++							 struct pvr_vm_context *vm_ctx)
++{
++	lockdep_assert_held(&apple->submit_lock);
++	if (READ_ONCE(apple->fault))
++		return PVR_APPLE_EVICT_NONE;
++	if (!apple->booted ||
++	    pvr_vm_get_page_table_root_addr(vm_ctx) != apple->vm_root)
++		return PVR_APPLE_EVICT_ALL;
++	return PVR_APPLE_EVICT_UNNAMED;
++}
++
+ const struct pvr_apple_chip pvr_apple_chip_t8015 = {
+ 	.fw_name = "apple/gfx-t8015.bin",
+ 	.perf_state_max = FENDER_PERF_STATE_MAX,
+@@ -813,6 +835,7 @@ const struct pvr_apple_chip pvr_apple_chip_t8015 = {
+ 	.kick = pvr_apple_t8015_kick,
+ 	.joint = pvr_apple_t8015_joint,
+ 	.vm_scenes = pvr_apple_t8015_vm_scenes,
++	.vm_evictable = pvr_apple_t8015_vm_evictable,
+ 	.engine_done = pvr_apple_t8015_engine_done,
+ 	.write_compute = pvr_apple_t8015_write_compute,
+ 	.prepare_geom = pvr_apple_t8015_prepare_geom,
+-- 
+2.56.1
+

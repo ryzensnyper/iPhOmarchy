@@ -18,8 +18,16 @@ Kernel patches tested live on iPhone 8 Plus (D21, `7.4.0-orchard-s2idle+`, `orch
 6. **`0006-cpufreq-apple-soc-preserve-resources-across-cpu-hotplug.patch`** (`drivers/cpufreq/apple-soc-cpufreq.c`) — **MERGED:** [OrchardLinux/linux#757](https://github.com/OrchardLinux/linux/pull/757)
    - Adds lightweight `.online()` and `.offline()` callbacks to `apple_soc_cpufreq_driver` (preserving `policy->driver_data`, `policy->freq_table`, MMIO mappings, and OPP tables across CPU hotplug) and fixes `->exit()` to remove OPPs on `policy->related_cpus` and clear `policy->driver_data`.
    - Eliminates the `cpufreq_cooling` `get_state_freq()` NULL dereference when offlining the entire A11 Monsoon P-cluster (`cpu4` + `cpu5`) during `s2idle`. Paired with [`a11-cpufreq-sleep`](../../desktop/orchard-main/p3/a11-cpufreq-sleep) (`pre`: drops `cpu0..5` to `453 MHz` and offlines `cpu5..1`).
+7. **`0007-drm-imagination-t8015-allow-evicting-idle-gpu-bos.patch`** (`drivers/gpu/drm/imagination/pvr_apple_t8015.c`) — Open PR: [OrchardLinux/linux#821](https://github.com/OrchardLinux/linux/pull/821)
+   - Implements `pvr_apple_t8015_vm_evictable()` so the PowerVR shrinker can evict idle A11 GPU buffer objects to zram under memory pressure instead of permanently pinning `550–620 MiB` of `Unevictable` shmem until RAM/CMA exhaustion.
+   - Paired with [`90-a11-vm.conf`](../../desktop/orchard-main/p3/90-a11-vm.conf) (`vm.min_free_kbytes = 32768`, `vm.watermark_scale_factor = 200`) and [`50-a11-oomd.conf`](../../desktop/orchard-main/p3/50-a11-oomd.conf).
 
-## Measured Unplugged Soak Results (D21, 81% Health / ~8.18 Wh Pack)
+## Measured Unplugged Soak Results (D21, 81% Health / ~8.24 Wh Pack)
+
+### Dec 31 Soak (with `OrchardLinux/linux#821` PowerVR BO Eviction + VM/oomd Headroom)
+- **9h 01m uptime / 6h 57m unplugged (`12:47 → 19:44`):** `94% → 51%` across 3 clean `s2idle` cycles (`6h 43m` sleep + `~13 min` active use), **0** crashes, **0** spurious wakes, `786–798 ms` wake-to-lit.
+- **Standby drain:** Cleanest pure sleep (`12:49 → 15:36`, `2h 47m 40s`) measured **`4.29%/h` (`~354 mW`, `~23.3 h` standby pace)**; whole-session pure `s2idle` avg **`~452 mW` (`~5.5%/h`, `~18–23 h` standby)**.
+- **PowerVR BO eviction (`gem_evict`):** `scan=725`, **`evict=4830` (`285.9 MiB` evicted)**, **`restore=3019`**, `restore-fail=0`, `range_pin_fail=0`, `range_unpin_leak=0`, **`0` GPU MMU faults**, `MemAvailable=1.15 GiB`, `CmaFree=82.5 MiB`.
 
 ### Dec 30 Rebase (`OrchardLinux/linux` `main` `9f150f524ca2` + `#751` + `apple-aop-button`)
 Includes upstream `#723` (drops 300 MHz voltage-trap OPP, lowest step now `453 MHz` @ `587 mV` + A11 EAS CPU energy model), `#691` (8 Plus touch calibration + lost taps), `#716` (24-bit mic), `#725` (D2422 PMIC RTC wakealarm), and all 5 of our merged PRs (`#748`, `#749`, `#750`, `#757`, `#758`), paired with `a11-cpufreq-sleep` (`453000`) and `apple-z2-d21.conf` (`d21_settle_ms=250`).
