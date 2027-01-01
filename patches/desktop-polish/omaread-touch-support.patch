@@ -1,0 +1,754 @@
+diff --git a/src/BookPage.qml b/src/BookPage.qml
+index 893be87..222a894 100644
+--- a/src/BookPage.qml
++++ b/src/BookPage.qml
+@@ -31,8 +31,12 @@ Item {
+     // A drag ended with an area marked, or a click landed on a highlight.
+     signal selectionMade(rect area)
+     signal highlightClicked(int index)
++    // A swipe up or down, to turn the page forward or back.
++    signal swipeTurned(bool forward)
+     // The highlights' colors, by name, as the window paints them.
+     property var highlightColors: ({})
++    // True while a finger is long-press dragging a selection box.
++    property bool touchSelecting: false
+ 
+     function clearSelection() { selected = Qt.rect(0, 0, 0, 0) }
+ 
+@@ -64,18 +68,38 @@ Item {
+             fillMode: Image.PreserveAspectFit
+         }
+ 
+-        // Dragging marks words to copy; a plain click lets go of them.
++        // Dragging marks words to copy; a plain click lets go of them. It
++        // lets a finger's swipe be stolen from it below, so the mouse's
++        // drag is still its own: the swipe handler takes only touch.
++        function tapAt(px, py) {
++            const x = px / full.width, y = py / full.height
++            const link = backend.links.find(l => l.page === sheet.page && x >= l.x && x <= l.x + l.width
++                                                 && y >= l.y && y <= l.y + l.height)
++            if (link) {
++                sheet.follow(link.target, link.url)
++                return
++            }
++            const at = backend.pageHighlightAt(sheet.page, x, y)
++            if (at >= 0)
++                sheet.highlightClicked(at)
++        }
++
+         MouseArea {
+             anchors.fill: parent
+-            preventStealing: true
+             cursorShape: Qt.IBeamCursor
+             property point start
+             onPressed: mouse => {
++                if (mouse.source !== Qt.MouseEventNotSynthesized) {
++                    mouse.accepted = false
++                    return
++                }
+                 start = Qt.point(mouse.x, mouse.y)
+                 sheet.clearSelection()
+                 sheet.selectionStarted()
+             }
+             onReleased: mouse => {
++                if (mouse.source !== Qt.MouseEventNotSynthesized)
++                    return
+                 if (sheet.hasSelection) {
+                     sheet.selectionMade(sheet.selected)
+                     return
+@@ -83,18 +107,11 @@ Item {
+                 // A click, not a drag: on a link it follows it. The links take
+                 // no presses of their own, so a drag can begin on one, as
+                 // across the lines of a contents page.
+-                const x = mouse.x / full.width, y = mouse.y / full.height
+-                const link = backend.links.find(l => l.page === sheet.page && x >= l.x && x <= l.x + l.width
+-                                                     && y >= l.y && y <= l.y + l.height)
+-                if (link) {
+-                    sheet.follow(link.target, link.url)
+-                    return
+-                }
+-                const at = backend.pageHighlightAt(sheet.page, x, y)
+-                if (at >= 0)
+-                    sheet.highlightClicked(at)
++                full.tapAt(mouse.x, mouse.y)
+             }
+             onPositionChanged: mouse => {
++                if (mouse.source !== Qt.MouseEventNotSynthesized)
++                    return
+                 const x = Math.max(0, Math.min(start.x, mouse.x)), y = Math.max(0, Math.min(start.y, mouse.y))
+                 const right = Math.min(width, Math.max(start.x, mouse.x)), bottom = Math.min(height, Math.max(start.y, mouse.y))
+                 if (right - x > 3 && bottom - y > 3)
+@@ -102,6 +119,106 @@ Item {
+             }
+         }
+ 
++        // Press-and-hold on a paged book begins a rectangular touch selection;
++        // dragging extends it and lifting opens the highlight bar.
++        Timer {
++            id: pageTouchHold
++            interval: 350
++            onTriggered: {
++                if (!pageTouch.active)
++                    return
++                sheet.touchSelecting = true
++                sheet.selectionStarted()
++                const cx = pageTouch.start.x, cy = pageTouch.start.y
++                const x = Math.max(0, cx - 28), y = Math.max(0, cy - 12)
++                const right = Math.min(full.width, cx + 28), bottom = Math.min(full.height, cy + 12)
++                if (right - x > 3 && bottom - y > 3)
++                    sheet.selected = Qt.rect(x / full.width, y / full.height, (right - x) / full.width, (bottom - y) / full.height)
++            }
++        }
++        PointHandler {
++            id: pageTouch
++            acceptedDevices: PointerDevice.TouchScreen
++            property point start: Qt.point(0, 0)
++            property bool moved: false
++            onActiveChanged: {
++                if (active) {
++                    sheet.touchSelecting = false
++                    moved = false
++                    start = point.position
++                    pageTouchHold.restart()
++                    return
++                }
++                pageTouchHold.stop()
++                if (sheet.touchSelecting) {
++                    sheet.touchSelecting = false
++                    if (sheet.hasSelection)
++                        sheet.selectionMade(sheet.selected)
++                } else if (!moved) {
++                    sheet.clearSelection()
++                    full.tapAt(point.position.x, point.position.y)
++                }
++            }
++            onPointChanged: {
++                if (!active)
++                    return
++                if (!sheet.touchSelecting) {
++                    if (Math.hypot(point.position.x - start.x, point.position.y - start.y) > 16) {
++                        moved = true
++                        pageTouchHold.stop()
++                    }
++                    return
++                }
++                const x = Math.max(0, Math.min(start.x, point.position.x))
++                const y = Math.max(0, Math.min(start.y, point.position.y))
++                const right = Math.min(full.width, Math.max(start.x, point.position.x))
++                const bottom = Math.min(full.height, Math.max(start.y, point.position.y))
++                if (right - x > 3 && bottom - y > 3)
++                    sheet.selected = Qt.rect(x / full.width, y / full.height, (right - x) / full.width, (bottom - y) / full.height)
++            }
++        }
++
++        // A finger's swipe, as in ChapterText: it takes the point from the
++        // area dragged above, and the invisible item is its target so it
++        // can take the point at all. Taking it lets go of any words the
++        // drag had marked, so a swipe never leaves a selection behind.
++        Item {
++            id: pageSwipeGrab
++            visible: false
++            width: 1
++            height: 1
++        }
++        DragHandler {
++            target: pageSwipeGrab
++            acceptedDevices: PointerDevice.TouchScreen
++            grabPermissions: PointerHandler.CanTakeOverFromAnything | PointerHandler.ApproachWithinBounds
++            enabled: !sheet.touchSelecting
++            property bool turned: false
++            onActiveChanged: {
++                if (active) {
++                    turned = false
++                    sheet.clearSelection()
++                } else {
++                    pageSwipeGrab.x = 0
++                    pageSwipeGrab.y = 0
++                }
++            }
++            onTranslationChanged: {
++                if (!active || turned)
++                    return
++                // The handler's own translation, not the centroid's place:
++                // the target moving with the swipe leaves the centroid's
++                // scene position behind by half of it.
++                if (translation.y <= -80) {
++                    turned = true
++                    sheet.swipeTurned(true)
++                } else if (translation.y >= 80) {
++                    turned = true
++                    sheet.swipeTurned(false)
++                }
++            }
++        }
++
+         Rectangle {
+             visible: sheet.hasSelection
+             x: sheet.selected.x * full.width
+diff --git a/src/Bookshelf.qml b/src/Bookshelf.qml
+index bc950b7..dec0fec 100644
+--- a/src/Bookshelf.qml
++++ b/src/Bookshelf.qml
+@@ -30,6 +30,9 @@ Flickable {
+     property int currentIndex: 0
+     // The book held out to look at, or -1.
+     property int peeking: -1
++    // True when peeking was opened by a touch tap (stays out after lift).
++    property bool touchPeek: false
++    onPeekingChanged: if (peeking < 0) touchPeek = false
+     // Keep the cover out and the room behind it shaded until the reader
+     // takes over, even if Space is released while the spine is being grabbed.
+     property bool takingPreview: false
+@@ -529,7 +532,7 @@ Flickable {
+     }
+     // Dragged or flicked: on to the shelf it was going toward.
+     property real dragFrom: 0
+-    onMovementStarted: { glide.stop(); dragFrom = contentY }
++    onMovementStarted: { glide.stop(); dragFrom = contentY; if (peeking >= 0) peeking = -1 }
+     onMovementEnded: {
+         if (!fullBleed)
+             return
+@@ -786,6 +789,26 @@ Flickable {
+         visible: opacity > 0
+         opacity: shelf.peeking >= 0 || shelf.takingPreview ? 0.36 * shelf.shade : 0
+         Behavior on opacity { enabled: shelf.moves; NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
++        // Tapping or swiping the shaded backdrop puts a touch-peeked book back.
++        TapHandler {
++            acceptedDevices: PointerDevice.TouchScreen
++            enabled: shelf.peeking >= 0
++            onTapped: shelf.peeking = -1
++        }
++        Item {
++            id: shadeDismissGrab
++            visible: false
++            width: 1
++            height: 1
++        }
++        DragHandler {
++            target: shadeDismissGrab
++            acceptedDevices: PointerDevice.TouchScreen
++            grabPermissions: PointerHandler.CanTakeOverFromAnything | PointerHandler.ApproachWithinBounds
++            enabled: shelf.peeking >= 0
++            onActiveChanged: if (!active) { shadeDismissGrab.x = 0; shadeDismissGrab.y = 0 }
++            onTranslationChanged: if (active && Math.hypot(translation.x, translation.y) >= 48) shelf.peeking = -1
++        }
+     }
+ 
+     // The books by count, each reading its own entry: the library's list
+@@ -1248,6 +1271,10 @@ Flickable {
+                 acceptedButtons: Qt.LeftButton | Qt.RightButton
+                 pressAndHoldInterval: 300
+                 onClicked: mouse => {
++                    // Touch taps go through touchHit below (tap to preview cover,
++                    // tap cover again to open); mouse clicks open directly.
++                    if (mouse.source !== Qt.MouseEventNotSynthesized)
++                        return
+                     // Not while the case grows or shrinks: the book under
+                     // the pointer then isn't the one that was clicked for,
+                     // as a double click's second finds.
+@@ -1262,13 +1289,66 @@ Flickable {
+                     }
+                 }
+                 onPressAndHold: mouse => {
++                    if (mouse.source !== Qt.MouseEventNotSynthesized)
++                        return
+                     if (mouse.button !== Qt.LeftButton)
+                         return
+                     shelf.currentIndex = slot.index
++                    shelf.touchPeek = false
+                     shelf.peeking = slot.index
+                 }
+-                onReleased: if (shelf.peeking === slot.index) shelf.peeking = -1
+-                onCanceled: if (shelf.peeking === slot.index) shelf.peeking = -1
++                onReleased: if (shelf.peeking === slot.index && !shelf.touchPeek) shelf.peeking = -1
++                onCanceled: if (shelf.peeking === slot.index && !shelf.touchPeek) shelf.peeking = -1
++            }
++
++            // Touch hit target spanning both the spine and the turned-out front
++            // cover: first tap brings the cover out, tapping the shown cover
++            // opens the book, and swiping away puts it back on the shelf.
++            Item {
++                id: touchHit
++                x: box.x
++                y: Math.min(0, box.y)
++                width: box.width
++                height: slot.height - Math.min(0, box.y)
++                TapHandler {
++                    acceptedDevices: PointerDevice.TouchScreen
++                    longPressThreshold: 0.45
++                    property bool menuOpened: false
++                    onPressedChanged: if (pressed) menuOpened = false
++                    onLongPressed: {
++                        if (shelf.resizingBooks)
++                            return
++                        menuOpened = true
++                        shelf.currentIndex = slot.index
++                        const at = touchHit.mapToItem(shelf, point.position.x, point.position.y)
++                        shelf.menuAsked(slot.index, at.x, at.y)
++                    }
++                    onTapped: {
++                        if (shelf.resizingBooks || menuOpened)
++                            return
++                        shelf.currentIndex = slot.index
++                        if (shelf.peeking === slot.index) {
++                            shelf.activated()
++                        } else {
++                            shelf.touchPeek = true
++                            shelf.peeking = slot.index
++                        }
++                    }
++                }
++                Item {
++                    id: coverDismissGrab
++                    visible: false
++                    width: 1
++                    height: 1
++                }
++                DragHandler {
++                    target: coverDismissGrab
++                    acceptedDevices: PointerDevice.TouchScreen
++                    grabPermissions: PointerHandler.CanTakeOverFromAnything | PointerHandler.ApproachWithinBounds
++                    enabled: shelf.peeking === slot.index
++                    onActiveChanged: if (!active) { coverDismissGrab.x = 0; coverDismissGrab.y = 0 }
++                    onTranslationChanged: if (active && Math.hypot(translation.x, translation.y) >= 48) shelf.peeking = -1
++                }
+             }
+         }
+     }
+diff --git a/src/ChapterText.qml b/src/ChapterText.qml
+index 97c418a..4e78e34 100644
+--- a/src/ChapterText.qml
++++ b/src/ChapterText.qml
+@@ -7,7 +7,7 @@ import QtQuick
+ TextEdit {
+     id: chapter
+     readOnly: true
+-    selectByMouse: true
++    selectByMouse: !touchSelecting
+     persistentSelection: true
+     // Never the keyboard's: the keys turn pages.
+     activeFocusOnPress: false
+@@ -37,6 +37,7 @@ TextEdit {
+     onSelectionEndChanged: win.matchSelection(chapter)
+     // The end of a selection made with the mouse, or a click on a highlight.
+     PointHandler {
++        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+         acceptedButtons: Qt.LeftButton
+         onPointChanged: if (active) win.dragAcross(chapter, point.scenePosition)
+         onActiveChanged: {
+@@ -57,6 +58,79 @@ TextEdit {
+         onPointChanged: win.hoverHighlight(point.position)
+         onHoveredChanged: if (!hovered) win.hoverHighlight(null)
+     }
++    // Press-and-hold on a word to begin a touch selection, then drag across
++    // lines or paragraphs to extend it; lifting the finger opens the highlight
++    // bar. Quick vertical swipes still turn pages via the DragHandler below.
++    property bool touchSelecting: false
++    property int touchAnchorStart: 0
++    property int touchAnchorEnd: 0
++    property point touchStart: Qt.point(0, 0)
++    property bool touchMoved: false
++    Timer {
++        id: touchHold
++        interval: 350
++        onTriggered: {
++            if (!touchSelect.active)
++                return
++            chapter.touchSelecting = true
++            const pos = chapter.positionAt(touchSelect.point.position.x, touchSelect.point.position.y)
++            chapter.cursorPosition = pos
++            chapter.selectWord()
++            if (chapter.selectionStart === chapter.selectionEnd && chapter.length > 0) {
++                const start = Math.min(pos, chapter.length - 1)
++                chapter.select(start, start + 1)
++            }
++            chapter.touchAnchorStart = chapter.selectionStart
++            chapter.touchAnchorEnd = chapter.selectionEnd
++        }
++    }
++    PointHandler {
++        id: touchSelect
++        acceptedDevices: PointerDevice.TouchScreen
++        onActiveChanged: {
++            if (active) {
++                chapter.touchSelecting = false
++                chapter.touchMoved = false
++                chapter.touchStart = point.position
++                touchHold.restart()
++                return
++            }
++            touchHold.stop()
++            if (chapter.touchSelecting) {
++                chapter.touchSelecting = false
++                win.endDrag()
++                if (chapter.selectedText.trim() !== "" && !win.chosenLink && !win.finding)
++                    win.showSelectionBar(-1)
++            } else if (!chapter.touchMoved && chapter.hoveredLink === "") {
++                const at = backend.highlightAt(chapter.positionAt(point.position.x, point.position.y))
++                if (at >= 0) {
++                    chapter.deselect()
++                    win.showSelectionBar(at)
++                } else if (chapter.selectedText !== "") {
++                    chapter.deselect()
++                }
++            }
++        }
++        onPointChanged: {
++            if (!active)
++                return
++            if (!chapter.touchSelecting) {
++                if (Math.hypot(point.position.x - chapter.touchStart.x, point.position.y - chapter.touchStart.y) > 16) {
++                    chapter.touchMoved = true
++                    touchHold.stop()
++                }
++                return
++            }
++            const pos = chapter.positionAt(point.position.x, point.position.y)
++            if (pos < chapter.touchAnchorStart)
++                chapter.select(pos, chapter.touchAnchorEnd)
++            else if (pos > chapter.touchAnchorEnd)
++                chapter.select(chapter.touchAnchorStart, pos)
++            else
++                chapter.select(chapter.touchAnchorStart, chapter.touchAnchorEnd)
++            win.dragAcross(chapter, point.scenePosition)
++        }
++    }
+     onLinkActivated: link => win.openLink(link)
+     onLinkHovered: link => win.hoverLink(link)
+ }
+diff --git a/src/Main.qml b/src/Main.qml
+index 8a67f7c..ff71689 100644
+--- a/src/Main.qml
++++ b/src/Main.qml
+@@ -694,6 +694,7 @@ ApplicationWindow {
+         // The title is read first: book is a place in backend.library, which
+         // holds another book once this one has gone.
+         const title = book.title
++        bookshelf.peeking = -1
+         backend.forgetPath(book.path)
+         say(qsTr("Removed “%1”").arg(title), () => backend.unforget())
+     }
+@@ -2575,6 +2576,44 @@ ApplicationWindow {
+                             }
+                         }
+ 
++                        // Full-viewport touchscreen page turn for flowing books, so
++                        // swipes in margins or below short pages (cover, TOC, chapter
++                        // endings) still advance rather than missing ChapterText.
++                        Item {
++                            id: flowSwipeGrab
++                            visible: false
++                            width: 1
++                            height: 1
++                        }
++                        DragHandler {
++                            target: flowSwipeGrab
++                            acceptedDevices: PointerDevice.TouchScreen
++                            grabPermissions: PointerHandler.CanTakeOverFromAnything | PointerHandler.ApproachWithinBounds
++                            enabled: !backend.paged && !prose.touchSelecting && !facing.touchSelecting
++                            property bool turned: false
++                            onActiveChanged: {
++                                if (active) {
++                                    turned = false
++                                    prose.deselect()
++                                    facing.deselect()
++                                } else {
++                                    flowSwipeGrab.x = 0
++                                    flowSwipeGrab.y = 0
++                                }
++                            }
++                            onTranslationChanged: {
++                                if (!active || turned)
++                                    return
++                                if (translation.y <= -80) {
++                                    turned = true
++                                    win.forward()
++                                } else if (translation.y >= 80) {
++                                    turned = true
++                                    win.backward()
++                                }
++                            }
++                        }
++
+                         Flickable {
+                             id: view
+                             objectName: "view"
+@@ -2588,8 +2627,10 @@ ApplicationWindow {
+                             // A flowing book's last page is shown whole, the view's height below its start.
+                             contentHeight: backend.paged ? spreadRow.height + 2 * spreadRow.margin
+                                                          : Math.max(prose.height + 2 * prose.margin, win.lastPageTop + height)
+-                            // A flowing book's pages turn rather than scroll.
+-                            interactive: backend.paged
++                            // A flowing book's pages turn rather than scroll; pause
++                            // panning on paged books while a finger long-press selects.
++                            property bool touchSelectingPage: false
++                            interactive: backend.paged && !touchSelectingPage
+                             ScrollBar.vertical: ScrollBar { policy: backend.paged ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+                             ScrollBar.horizontal: ScrollBar {}
+ 
+@@ -2743,6 +2784,12 @@ ApplicationWindow {
+                                                 if (sheets.itemAt(i) && sheets.itemAt(i) !== pageSheet)
+                                                     sheets.itemAt(i).clearSelection()
+                                         }
++                                        // A finger's swipe up or down turns the page, as
++                                        // the wheel and the keys do; a zoomed or width-fitted
++                                        // page scrolls through instead, and a panel being read
++                                        // moves to the next panel.
++                                        onSwipeTurned: forward => forward ? win.forward() : win.backward()
++                                        onTouchSelectingChanged: view.touchSelectingPage = touchSelecting
+                                     }
+                                 }
+                             }
+diff --git a/tests/omaread_tests.cpp b/tests/omaread_tests.cpp
+index 302f2c1..4be6b46 100644
+--- a/tests/omaread_tests.cpp
++++ b/tests/omaread_tests.cpp
+@@ -96,6 +96,42 @@ void swipe(QQuickWindow *window, QPointF at, int steps, int pixels) {
+     sendScroll(window, at, 0, 0, Qt::ScrollEnd);
+ }
+ 
++// A finger's swipe on a touchscreen, as the device sends it: pressed, moved in
++// steps, and released. The device must be a touchscreen for the handlers that
++// take only PointerDevice.TouchScreen to see it.
++void touchSwipe(QQuickWindow *window, QPointingDevice *device, QPointF from, QPointF to) {
++    QTest::QTouchEventSequence touch = QTest::touchEvent(window, device);
++    touch.press(1, from.toPoint()).commit();
++    const int steps = 4;
++    for (int i = 1; i <= steps; ++i) {
++        touch.move(1, (from + (to - from) * (qreal(i) / steps)).toPoint()).commit();
++        QTest::qWait(8);
++    }
++    touch.release(1, to.toPoint()).commit();
++}
++
++// A finger's tap: pressed and released at one point, with no movement.
++void touchTap(QQuickWindow *window, QPointingDevice *device, QPointF at) {
++    QTest::QTouchEventSequence touch = QTest::touchEvent(window, device);
++    touch.press(1, at.toPoint()).commit();
++    QTest::qWait(8);
++    touch.release(1, at.toPoint()).commit();
++}
++
++// A finger pressed still long enough to enter selection mode, then dragged to
++// another point and lifted.
++void touchHoldDrag(QQuickWindow *window, QPointingDevice *device, QPointF from, QPointF to, int holdMs = 420) {
++    QTest::QTouchEventSequence touch = QTest::touchEvent(window, device);
++    touch.press(1, from.toPoint()).commit();
++    QTest::qWait(holdMs);
++    const int steps = 4;
++    for (int i = 1; i <= steps; ++i) {
++        touch.move(1, (from + (to - from) * (qreal(i) / steps)).toPoint()).commit();
++        QTest::qWait(8);
++    }
++    touch.release(1, to.toPoint()).commit();
++}
++
+ // A hyprctl that answers with response.json beside it and counts its calls.
+ QString fakeHyprctl(const QString &directory) {
+     const QString command = directory + "/hyprctl";
+@@ -3341,6 +3377,19 @@ private slots:
+         QTRY_COMPARE(view->property("contentY").toDouble(), tops[3].toDouble());
+         QTest::qWait(300);
+         QCOMPARE(view->property("contentY").toDouble(), tops[3].toDouble());
++        // So does a finger's swipe on a touchscreen: up a page forward, down
++        // back, the touchpad's swipe having sent no wheel of its own.
++        {
++            QScopedPointer<QPointingDevice> touchscreen(
++                QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen,
++                                         QInputDevice::Capability::Position | QInputDevice::Capability::Area));
++            touchSwipe(window, touchscreen.data(), middle, middle + QPointF(0, -160));
++            QTRY_COMPARE(view->property("contentY").toDouble(), tops[4].toDouble());
++            QTest::qWait(200);
++            QCOMPARE(view->property("contentY").toDouble(), tops[4].toDouble());
++            touchSwipe(window, touchscreen.data(), middle, middle + QPointF(0, 110));
++            QTRY_COMPARE(view->property("contentY").toDouble(), tops[3].toDouble());
++        }
+         // Back from a chapter's first page is the last page of the one before.
+         QTest::keyClick(window, Qt::Key_End);
+         QTRY_COMPARE(backend.section(), 1);
+@@ -4637,6 +4686,185 @@ private slots:
+         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+     }
+ 
++    void windowTurnsPagedBooksByTouchSwipe() {
++        QTemporaryDir dir, files;
++        Translator translator(dir.path() + "/language");
++        Theme theme(dir.path());
++        FakePicker picker;
++        Backend backend(dir.path() + "/state", &picker);
++        QQmlApplicationEngine engine;
++        QStringList warnings;
++        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
++            for (const auto &error : errors)
++                warnings << error.toString();
++        });
++        engine.rootContext()->setContextProperty("translator", &translator);
++        engine.rootContext()->setContextProperty("theme", &theme);
++        engine.rootContext()->setContextProperty("backend", &backend);
++        engine.addImageProvider("omaread", backend.createPageProvider());
++        engine.load(QUrl("qrc:/Main.qml"));
++        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
++        QVERIFY(window);
++        QVERIFY(QTest::qWaitForWindowExposed(window));
++        window->requestActivate();
++        QVERIFY(QTest::qWaitForWindowActive(window));
++        QTRY_VERIFY(window->property("settled").toBool());
++        backend.setTransition("none");
++        backend.openFile(writePdf(files.path(), 2));
++        QTRY_VERIFY(backend.paged());
++        QTRY_COMPARE(backend.section(), 0);
++        QTRY_VERIFY(item(window->contentItem(), "pageImage")->property("status").toInt() == 1);
++        QScopedPointer<QPointingDevice> touchscreen(
++            QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen,
++                                     QInputDevice::Capability::Position | QInputDevice::Capability::Area));
++        const QPointF middle(window->width() / 2.0, window->height() / 2.0);
++        // A finger's swipe up turns to the next page, and down turns back.
++        touchSwipe(window, touchscreen.data(), middle, middle + QPointF(0, -160));
++        QTRY_COMPARE(backend.section(), 1);
++        touchSwipe(window, touchscreen.data(), middle, middle + QPointF(0, 160));
++        QTRY_COMPARE(backend.section(), 0);
++        // A tap is a click, not a swipe: it leaves the page where it was.
++        touchTap(window, touchscreen.data(), middle);
++        QTest::qWait(150);
++        QCOMPARE(backend.section(), 0);
++        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
++    }
++
++    void windowShelfTouchPreviewsOpensAndDismisses() {
++        QTemporaryDir dir, books;
++        Translator translator(dir.path() + "/language");
++        Theme theme(dir.path());
++        FakePicker picker;
++        Backend backend(dir.path() + "/state", &picker);
++        writeText(books.filePath("alpha.md"), "# Alpha Book\nFirst line of alpha.\n");
++        writeText(books.filePath("beta.md"), "# Beta Book\nFirst line of beta.\n");
++        backend.setFolders({books.path()});
++        backend.setLibraryView("shelf");
++        backend.setLibrarySort("title");
++        backend.setTransition("none");
++
++        QQmlApplicationEngine engine;
++        QStringList warnings;
++        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
++            for (const auto &error : errors)
++                warnings << error.toString();
++        });
++        engine.rootContext()->setContextProperty("translator", &translator);
++        engine.rootContext()->setContextProperty("theme", &theme);
++        engine.rootContext()->setContextProperty("backend", &backend);
++        engine.addImageProvider("omaread", backend.createPageProvider());
++        engine.load(QUrl("qrc:/Main.qml"));
++        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
++        QVERIFY(window);
++        window->resize(900, 700);
++        QVERIFY(QTest::qWaitForWindowExposed(window));
++        window->requestActivate();
++        QVERIFY(QTest::qWaitForWindowActive(window));
++        QTRY_VERIFY(window->property("settled").toBool());
++        auto *bookshelf = item(window->contentItem(), "bookshelf");
++        QVERIFY(bookshelf);
++        QTRY_COMPARE(bookshelf->property("count").toInt(), 2);
++
++        QQuickItem *slot0 = nullptr;
++        bookshelf->setProperty("currentIndex", 0);
++        QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, slot0));
++        QVERIFY(slot0);
++        const QPointF spineCenter = slot0->mapToScene(QPointF(slot0->width() / 2.0, slot0->height() / 2.0));
++
++        QScopedPointer<QPointingDevice> touchscreen(
++            QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen,
++                                     QInputDevice::Capability::Position | QInputDevice::Capability::Area));
++
++        // First touch tap brings the cover out without opening the book.
++        touchTap(window, touchscreen.data(), spineCenter);
++        QTRY_COMPARE(bookshelf->property("peeking").toInt(), 0);
++        QVERIFY(!backend.isOpen());
++
++        // Swiping away puts the book back on the shelf.
++        touchSwipe(window, touchscreen.data(), spineCenter, spineCenter + QPointF(120, 0));
++        QTRY_COMPARE(bookshelf->property("peeking").toInt(), -1);
++        QVERIFY(!backend.isOpen());
++
++        // Tapping again shows the cover; tapping the shaded backdrop dismisses it.
++        touchTap(window, touchscreen.data(), spineCenter);
++        QTRY_COMPARE(bookshelf->property("peeking").toInt(), 0);
++        touchTap(window, touchscreen.data(), QPointF(window->width() - 40, window->height() - 40));
++        QTRY_COMPARE(bookshelf->property("peeking").toInt(), -1);
++        QVERIFY(!backend.isOpen());
++
++        // Tapping the spine, then tapping the shown cover again opens the book.
++        touchTap(window, touchscreen.data(), spineCenter);
++        QTRY_COMPARE(bookshelf->property("peeking").toInt(), 0);
++        touchTap(window, touchscreen.data(), spineCenter);
++        QTRY_VERIFY(backend.isOpen());
++        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
++    }
++
++    void windowHighlightsFlowingAndPagedBooksByTouchHold() {
++        QTemporaryDir dir, files;
++        Translator translator(dir.path() + "/language");
++        Theme theme(dir.path());
++        FakePicker picker;
++        Backend backend(dir.path() + "/state", &picker);
++        QQmlApplicationEngine engine;
++        QStringList warnings;
++        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
++            for (const auto &error : errors)
++                warnings << error.toString();
++        });
++        engine.rootContext()->setContextProperty("translator", &translator);
++        engine.rootContext()->setContextProperty("theme", &theme);
++        engine.rootContext()->setContextProperty("backend", &backend);
++        engine.addImageProvider("omaread", backend.createPageProvider());
++        engine.load(QUrl("qrc:/Main.qml"));
++        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
++        QVERIFY(window);
++        window->resize(900, 700);
++        QVERIFY(QTest::qWaitForWindowExposed(window));
++        window->requestActivate();
++        QVERIFY(QTest::qWaitForWindowActive(window));
++        QTRY_VERIFY(window->property("settled").toBool());
++        backend.setTransition("none");
++
++        QScopedPointer<QPointingDevice> touchscreen(
++            QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen,
++                                     QInputDevice::Capability::Position | QInputDevice::Capability::Area));
++
++        // 1. Flowing book: long-press + drag selects a multi-line passage and opens the highlight bar.
++        QByteArray para;
++        for (int i = 0; i < 60; ++i)
++            para += "The quick brown fox jumps over the lazy dog across many lines of text. ";
++        const QString md = writeText(files.filePath("passage.md"), "# Chapter One\n\n" + para + "\n\n" + para + "\n");
++        backend.openFile(md);
++        QTRY_VERIFY(backend.isOpen());
++        QTRY_VERIFY(!backend.paged());
++        auto *prose = item(window->contentItem(), "prose");
++        auto *selectionBar = window->findChild<QObject *>("selectionBar");
++        QVERIFY(prose);
++        QVERIFY(selectionBar);
++        QTRY_VERIFY(prose->property("length").toInt() > 100);
++
++        const QPointF p1 = prose->mapToScene(QPointF(prose->width() * 0.2, 80));
++        const QPointF p2 = prose->mapToScene(QPointF(prose->width() * 0.75, 190));
++        touchHoldDrag(window, touchscreen.data(), p1, p2);
++        QTRY_VERIFY(prose->property("selectedText").toString().trimmed().size() > 20);
++        QTRY_VERIFY(selectionBar->property("opened").toBool());
++
++        // 2. Paged book (PDF): long-press + drag marks a selection rectangle and opens the bar without turning pages.
++        backend.openFile(writePdf(files.path(), 2));
++        QTRY_VERIFY(backend.paged());
++        QTRY_COMPARE(backend.section(), 0);
++        auto *pageImage = item(window->contentItem(), "pageImage");
++        QVERIFY(pageImage);
++        QTRY_COMPARE(pageImage->property("status").toInt(), 1);
++        const QPointF r1 = pageImage->mapToScene(QPointF(pageImage->width() * 0.25, pageImage->height() * 0.25));
++        const QPointF r2 = pageImage->mapToScene(QPointF(pageImage->width() * 0.65, pageImage->height() * 0.45));
++        touchHoldDrag(window, touchscreen.data(), r1, r2);
++        QTRY_VERIFY(selectionBar->property("opened").toBool());
++        QCOMPARE(backend.section(), 0);
++        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
++    }
++
+     void windowShowsANoteInPlace() {
+         QTemporaryDir dir, files;
+         Translator translator(dir.path() + "/language");
