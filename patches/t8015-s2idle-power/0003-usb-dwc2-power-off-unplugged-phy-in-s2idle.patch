@@ -1,23 +1,35 @@
-diff --git a/drivers/usb/dwc2/platform.c b/drivers/usb/dwc2/platform.c
-index f3410ec41693..6540ee5cb4db 100644
---- a/drivers/usb/dwc2/platform.c
-+++ b/drivers/usb/dwc2/platform.c
-@@ -708,9 +708,17 @@ static int dwc2_driver_probe(struct platform_device *dev)
-  */
- static bool dwc2_keep_session_for_s2idle(struct dwc2_hsotg *dwc2)
- {
--	/* Connected: a bound and enabled gadget the host has addressed. */
-+	/*
-+	 * Connected: a bound and enabled gadget with valid VBUS B-session.
-+	 * On platforms without a role switch (e.g. T8015), B-session valid is
-+	 * forced high in software, so unplugging leaves the core in L2 bus
-+	 * suspend; only keep the session when an active host is sending SOFs
-+	 * (L0), letting unplugged/charger sleeps power down the PHY and PD.
-+	 */
- 	if (!dwc2->params.s2idle_keep_session || !pm_suspend_no_platform() ||
- 	    !dwc2_is_device_mode(dwc2) || !dwc2_is_device_connected(dwc2) ||
-+	    !(dwc2_readl(dwc2, GOTGCTL) & GOTGCTL_BSESVLD) ||
-+	    (!dwc2->role_sw && dwc2->lx_state != DWC2_L0) ||
- 	    (dwc2->lx_state != DWC2_L0 && dwc2->lx_state != DWC2_L2))
- 		return false;
+diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
+index 051cc006a427..aec970ad6e8d 100644
+--- a/drivers/usb/dwc2/params.c
++++ b/drivers/usb/dwc2/params.c
+@@ -337,11 +337,17 @@ static void dwc2_set_stm32mp15_hsotg_params(struct dwc2_hsotg *hsotg)
+ 	p->hird_threshold_en = false;
+ }
  
+-/* Boards whose charger wakes the system when the Lightning source goes away */
++/*
++ * Boards that should not keep a peripheral session over s2idle:
++ * - iPad Air / Air 2 / mini 2 / mini 4: charger wakes the system on unplug.
++ * - iPhone 8 Plus (D21): no role-switch driver yet, and ausb forces VBUSDET
++ *   high so unplugging leaves the controller in L2 with the PHY powered.
++ */
+ static const char *const dwc2_wake_on_unplug[] = {
+ 	"apple,j71", "apple,j72", "apple,j73",
+ 	"apple,j85", "apple,j86", "apple,j87",
+ 	"apple,j81", "apple,j82", "apple,j96", "apple,j97",
++	"apple,d21",
+ 	NULL
+ };
+ 
+@@ -359,8 +365,9 @@ static void dwc2_set_apple_silicon_params(struct dwc2_hsotg *hsotg)
+ 	p->s2idle_keep_session = true;
+ 	/*
+ 	 * The iPad Air, iPad Air 2 and iPad mini 2 and 4 wake when their
+-	 * Lightning source disappears.  The session is no longer valid then, so use the
+-	 * normal disconnect and reset path.
++	 * Lightning source disappears; the iPhone 8 Plus (D21) has no role
++	 * switch yet and ausb forces VBUSDET high so unplugging leaves it in
++	 * L2.  Use the normal disconnect and reset path on these boards.
+ 	 */
+ 	if (of_machine_compatible_match(dwc2_wake_on_unplug))
+ 		p->s2idle_keep_session = false;
