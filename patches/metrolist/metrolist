@@ -1,0 +1,19 @@
+#!/bin/sh
+# Omarchy A (portrait phone, native Wayland): Metrolist v14.2.1 patched
+# for isOmarchy=false and 360dp compact phone layout.
+SETTINGS="$HOME/.config/metrolist/settings.properties"
+if [ -f "$SETTINGS" ]; then
+    if ! grep -qx "desktopWindowPlacement=Floating" "$SETTINGS" \
+       || ! grep -qx "savedWidth=360" "$SETTINGS" \
+       || ! grep -qx "savedHeight=720" "$SETTINGS"; then
+        sed -i "s/^desktopWindowPlacement=.*/desktopWindowPlacement=Floating/; s/^savedWidth=.*/savedWidth=360/; s/^savedHeight=.*/savedHeight=720/" "$SETTINGS"
+    fi
+fi
+unset JAVA_TOOL_OPTIONS METROLIST_FORCE_SCALE DISPLAY
+export METROLIST_USE_WAYLAND=1
+export SKIKO_WAYLAND=1
+export GDK_BACKEND=wayland
+export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+exec "$HOME/.local/opt/metrolist/AppRun" "$@"
