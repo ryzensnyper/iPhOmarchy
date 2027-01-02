@@ -21,8 +21,12 @@ Kernel patches tested live on iPhone 8 Plus (D21, `7.4.0-orchard-s2idle+`, `orch
 7. **`0007-drm-imagination-t8015-allow-evicting-idle-gpu-bos.patch`** (`drivers/gpu/drm/imagination/pvr_apple_t8015.c`) — **MERGED:** [OrchardLinux/linux#821](https://github.com/OrchardLinux/linux/pull/821) (`a829d77cc1a4`) + two-scenes follow-up [OrchardLinux/linux#838](https://github.com/OrchardLinux/linux/pull/838)
    - Implements `pvr_apple_t8015_vm_evictable()` so the PowerVR shrinker can evict idle A11 GPU buffer objects to zram under memory pressure instead of permanently pinning `550–620 MiB` of `Unevictable` shmem until RAM/CMA exhaustion (and returns `PVR_APPLE_EVICT_NONE` on the bound VM when opt-in `g10p_joint=1 g10p_scenes=1` two-scenes mode is active).
    - Paired with [`90-a11-vm.conf`](../../desktop/orchard-main/p3/90-a11-vm.conf) (`vm.min_free_kbytes = 32768`, `vm.watermark_scale_factor = 200`) and [`50-a11-oomd.conf`](../../desktop/orchard-main/p3/50-a11-oomd.conf).
-8. **`0008-drm-adbe-h10p-add-drm-panic-support.patch`** (`drivers/gpu/drm/adbe/adbe_h10p.c`) — local diagnostic patch (candidate for upstream PR)
+8. **`0008-drm-adbe-h10p-add-drm-panic-support.patch`** (`drivers/gpu/drm/adbe/adbe_h10p.c`) — **PR:** [OrchardLinux/linux#861](https://github.com/OrchardLinux/linux/pull/861)
    - Implements `get_scanout_buffer` and lockless `panic_flush` for `adbe_h10p` using the always-mapped WC boot framebuffer (`h10p->boot_va`, `DRM_FORMAT_XRGB2101010`), so kernel panics render on screen (`CONFIG_DRM_PANIC=y`, `CONFIG_DRM_PANIC_SCREEN="kmsg"`) even while `labwc` is displaying imported PowerVR PRIME buffers.
+9. **`0009-wifi-brcmfmac-abort-msgbuf-dcmd-on-bus-down.patch`** (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/{proto.h,core.c,msgbuf.c}`) — **PR:** [OrchardLinux/linux#863](https://github.com/OrchardLinux/linux/pull/863)
+   - Wakes `msgbuf->ioctl_resp_wait` and returns `-EIO` immediately when `brcmf_bus_change_state()` transitions to `BRCMF_BUS_DOWN`, eliminating the `1.44 s` `wiphy_resume` `rtnl_lock` stall on T8015 `s2idle` wakes (`1,439,412 µs` → `5 µs`).
+10. **`0010-input-apple-z2-d21-skip-masked-irq-blob-wait.patch`** (`drivers/input/touchscreen/apple_z2_d21.h`) — **PR:** [OrchardLinux/linux#864](https://github.com/OrchardLinux/linux/pull/864)
+    - Skips the per-blob `20 ms` `boot_irq` timeout while `z2->upload_irq_masked` is set (mirroring upstream `64862c33a300` for J171a), cutting D21 firmware upload by `~530 ms` (`32–39 ms` → `10 ms` per blob, `36 ms` → `4.6 ms` per poke) with 0 SPI ACK errors.
 
 ## Measured Unplugged Soak Results (D21, 81% Health / ~8.24 Wh Pack)
 

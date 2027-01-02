@@ -1,0 +1,90 @@
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c
+index 8cd81f029f02..e57ec6eb5997 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c
+@@ -1690,9 +1690,11 @@ void brcmf_bus_change_state(struct brcmf_bus *bus, enum brcmf_bus_state state)
+ 		return;
+ 	}
+ 
+-	bus->state = state;
++	WRITE_ONCE(bus->state, state);
+ 
+-	if (state == BRCMF_BUS_UP) {
++	if (state == BRCMF_BUS_DOWN) {
++		brcmf_proto_bus_down(drvr);
++	} else if (state == BRCMF_BUS_UP) {
+ 		for (ifidx = 0; ifidx < BRCMF_MAX_IFS; ifidx++) {
+ 			if ((drvr->iflist[ifidx]) &&
+ 			    (drvr->iflist[ifidx]->ndev)) {
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+index e5944d9c2404..ffe519a4a306 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+@@ -532,7 +532,8 @@ static int brcmf_msgbuf_tx_ioctl(struct brcmf_pub *drvr, int ifidx,
+ static int brcmf_msgbuf_ioctl_resp_wait(struct brcmf_msgbuf *msgbuf)
+ {
+ 	return wait_event_timeout(msgbuf->ioctl_resp_wait,
+-				  msgbuf->ctl_completed,
++				  msgbuf->ctl_completed ||
++				  READ_ONCE(msgbuf->drvr->bus_if->state) != BRCMF_BUS_UP,
+ 				  MSGBUF_IOCTL_RESP_TIMEOUT);
+ }
+ 
+@@ -544,6 +545,14 @@ static void brcmf_msgbuf_ioctl_resp_wake(struct brcmf_msgbuf *msgbuf)
+ }
+ 
+ 
++static void brcmf_msgbuf_bus_down(struct brcmf_pub *drvr)
++{
++	struct brcmf_msgbuf *msgbuf = drvr->proto->pd;
++
++	if (msgbuf)
++		wake_up(&msgbuf->ioctl_resp_wait);
++}
++
+ static int brcmf_msgbuf_query_dcmd(struct brcmf_pub *drvr, int ifidx,
+ 				   uint cmd, void *buf, uint len, int *fwerr)
+ {
+@@ -560,7 +569,9 @@ static int brcmf_msgbuf_query_dcmd(struct brcmf_pub *drvr, int ifidx,
+ 		return err;
+ 
+ 	timeout = brcmf_msgbuf_ioctl_resp_wait(msgbuf);
+-	if (!timeout) {
++	if (!timeout || !msgbuf->ctl_completed) {
++		if (READ_ONCE(drvr->bus_if->state) != BRCMF_BUS_UP)
++			return -EIO;
+ 		bphy_err(drvr, "Timeout on response for query command\n");
+ 		if (++msgbuf->ioctl_timeouts >= BRCMF_MSGBUF_DCMD_TIMEOUT_MAX) {
+ 			msgbuf->ioctl_timeouts = 0;
+@@ -1797,6 +1808,7 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
+ 	drvr->proto->add_tdls_peer = brcmf_msgbuf_add_tdls_peer;
+ 	drvr->proto->rxreorder = brcmf_msgbuf_rxreorder;
+ 	drvr->proto->debugfs_create = brcmf_msgbuf_debugfs_create;
++	drvr->proto->bus_down = brcmf_msgbuf_bus_down;
+ 	drvr->proto->pd = msgbuf;
+ 
+ 	init_waitqueue_head(&msgbuf->ioctl_resp_wait);
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/proto.h b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/proto.h
+index bd08d3aaa8f4..2db42ec486be 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/proto.h
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/proto.h
+@@ -38,6 +38,7 @@ struct brcmf_proto {
+ 	void (*reset_if)(struct brcmf_if *ifp);
+ 	int (*init_done)(struct brcmf_pub *drvr);
+ 	void (*debugfs_create)(struct brcmf_pub *drvr);
++	void (*bus_down)(struct brcmf_pub *drvr);
+ 	void *pd;
+ };
+ 
+@@ -152,4 +153,11 @@ brcmf_proto_debugfs_create(struct brcmf_pub *drvr)
+ 	drvr->proto->debugfs_create(drvr);
+ }
+ 
++static inline void
++brcmf_proto_bus_down(struct brcmf_pub *drvr)
++{
++	if (drvr->proto && drvr->proto->bus_down)
++		drvr->proto->bus_down(drvr);
++}
++
+ #endif /* BRCMFMAC_PROTO_H */
