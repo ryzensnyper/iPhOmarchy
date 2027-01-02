@@ -1,10 +1,11 @@
 #!/bin/sh
-# Match upstream t8015.dtsi thermal PR (70C passive trip, full 2.304 GHz boost)
+# Skin-friendly A11 thermal guard: start passive CPU/GPU step-down at 58C die
+# instead of 70C so sustained video/animations stay comfortable in the hand.
 for z in /sys/class/thermal/thermal_zone*; do
     t=$(cat "$z/type" 2>/dev/null)
     case "$t" in
         soc*-thermal|tcc*-thermal)
-            [ -w "$z/trip_point_0_temp" ] && echo 70000 > "$z/trip_point_0_temp" 2>/dev/null || true
+            [ -w "$z/trip_point_0_temp" ] && echo 58000 > "$z/trip_point_0_temp" 2>/dev/null || true
             ;;
     esac
 done

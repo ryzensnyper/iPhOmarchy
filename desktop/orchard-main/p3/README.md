@@ -11,15 +11,15 @@ Device-side scripts, systemd hooks, and UI/voice configs currently running on th
 - **`50-a11-oomd.conf`** → `/etc/systemd/oomd.conf.d/50-a11.conf`
   Tightens `systemd-oomd` (`DefaultMemoryPressureDurationSec=15s`, `SwapUsedLimit=80%`) so heavy browser tabs are reclaimed cleanly before physical RAM or CMA hit zero.
 - **`a11-power-tune.sh`, `a11-power-tune.service` & `90-a11-power-tune.rules`** → `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/`
-  Tier 1 power tuning: switches PCIe ASPM to `powersupersave` (`ClockPM+` + `L1.2+` on BCM4357), enforces `iw dev wld0 set power_save on`, and switches CPU scaling on AC/battery udev events (on battery: caps P-cores at `1.812 GHz` with relaxed `schedutil` rate limits; on AC: restores `2.304 GHz`).
+  Tier 1 power & thermal tuning: keeps PCIe ASPM on `performance` (avoids BCM4357 / H9P `L1.2` silent fabric hangs while `#750` handles full PCIe power-down in `s2idle`), enforces `iw dev wld0 set power_save on`, and switches CPU + PowerVR GPU caps on AC/battery udev events (on battery: P-cores `1.332 GHz`, GPU `632 MHz`; on AC: P-cores `1.812 GHz`, GPU `888 MHz`).
 - **`a11-thermal-guard.sh` & `a11-thermal-guard.service`** → `/usr/local/bin/` & `/etc/systemd/system/`
-  Applies the `70°C` passive thermal trip across `soc*-thermal` and `tcc*-thermal` zones at boot (mirrors [OrchardLinux/linux#673](https://github.com/OrchardLinux/linux/pull/673)).
+  Applies a `58°C` passive thermal trip across `soc*-thermal` and `tcc*-thermal` zones at boot (lowered from `70°C` so sustained animated web pages stay ~54–56°C die / ~32°C battery instead of climbing to ~70°C).
 - **`omarchy-haptic.c`** → compile with `gcc -O2 -Wall -o /usr/local/bin/omarchy-haptic omarchy-haptic.c`
   Fires a crisp 12 ms `FF_RUMBLE` pulse directly via `evdev` on `xr-taptic-engine` (bypasses `feedbackd` coalescing for instant PIN keypad haptics).
 - **`brave/compact-toolbar.json`** → `/etc/brave/policies/managed/compact-toolbar.json`
   Hides Rewards/Wallet/AI/VPN toolbar clutter so Brave fits D21's 432 px portrait width and enables Memory Saver (`HighEfficiencyModeState: 1`).
 - **`brave/brave-flags.conf`** → `~/.config/brave-flags.conf`
-  Wayland IME v3 (fixes supplementary-plane emoji commits), `SmoothScrolling`, and H.264 extension.
+  Wayland IME v3 (fixes supplementary-plane emoji commits), `SmoothScrolling`, touch swipe back/forward (`--overscroll-history-navigation=1`, `--touch-events=enabled`), GPU rasterization (`--enable-gpu-rasterization`), H.264 extension (`brave-h264`), and `--disable-accelerated-video-decode` (avoids PowerVR Mesa NV12 DMABUF green frames).
 - **`shell/shell.json`** → `~/.config/omarchy-ipad/shell.json`
   Compact portrait top bar (`h:mm AP`, clean status cluster).
 - **`shell/ui-polish.patch`** → `/usr/share/omarchy/shell/`
