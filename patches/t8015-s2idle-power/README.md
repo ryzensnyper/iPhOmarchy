@@ -27,6 +27,8 @@ Kernel patches tested live on iPhone 8 Plus (D21, `7.4.0-orchard-s2idle+`, `orch
    - Wakes `msgbuf->ioctl_resp_wait` and returns `-EIO` immediately when `brcmf_bus_change_state()` transitions to `BRCMF_BUS_DOWN`, eliminating the `1.44 s` `wiphy_resume` `rtnl_lock` stall on T8015 `s2idle` wakes (`1,439,412 µs` → `5 µs`).
 10. **`0010-input-apple-z2-d21-skip-masked-irq-blob-wait.patch`** (`drivers/input/touchscreen/apple_z2_d21.h`) — **PR:** [OrchardLinux/linux#864](https://github.com/OrchardLinux/linux/pull/864)
     - Skips the per-blob `20 ms` `boot_irq` timeout while `z2->upload_irq_masked` is set (mirroring upstream `64862c33a300` for J171a), cutting D21 firmware upload by `~530 ms` (`32–39 ms` → `10 ms` per blob, `36 ms` → `4.6 ms` per poke) with 0 SPI ACK errors.
+11. **`0011-input-apple-z2-d21-mask-boot-irq-on-first-edge.patch`** (`drivers/input/touchscreen/apple_z2_d21.h`) — **PR:** [OrchardLinux/linux#866](https://github.com/OrchardLinux/linux/pull/866)
+    - Masks D21's level-low `apple-z2-irq` immediately after signalling `boot_irq` while `!z2->booted` (re-arming in `apple_z2_d21_wait_firmware_irq()`), eliminating the `51,477`-IRQ RT spin that starved single-core `cpu0` for `950 ms` (`sched_rt_runtime_us`) on `s2idle` resume (`boot preamble → post-boot preamble` `956 ms` → `7.0 ms`, `CPU1..5` online `+1,143 ms` → `+239 ms`, Wi-Fi firmware `+1,603 ms` → `+582 ms`, touch ready `+2,240 ms` → `+1,222 ms`).
 
 ## Measured Unplugged Soak Results (D21, 81% Health / ~8.24 Wh Pack)
 
